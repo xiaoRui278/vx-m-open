@@ -16,8 +16,9 @@ pub trait EnginePlatform {
         default_label: &str,
     ) -> PlatformResult<Vec<LaunchTarget>>;
     fn launch(&self, path: &str) -> PlatformResult<()>;
-    fn activate(&self, path: &str, pid: Option<u32>) -> PlatformResult<()>;
-    fn terminate(&self, pid: u32) -> PlatformResult<()>;
+    fn activate(&self, path: &str, pid: Option<u32>, started_at: Option<u64>)
+        -> PlatformResult<()>;
+    fn terminate(&self, pid: u32, started_at: u64) -> PlatformResult<()>;
     fn generate_with_progress(&self, name: &str, on_step: &dyn Fn(u32)) -> PlatformResult<()>;
     fn rename(&self, path: &str, new_name: &str) -> PlatformResult<()>;
     fn delete(&self, path: &str) -> PlatformResult<()>;
@@ -64,12 +65,12 @@ pub fn launch(path: &str) -> PlatformResult<()> {
     require(profiles::builtin())?.launch(path)
 }
 
-pub fn activate(path: &str, pid: Option<u32>) -> PlatformResult<()> {
-    require(profiles::builtin())?.activate(path, pid)
+pub fn activate(path: &str, pid: Option<u32>, started_at: Option<u64>) -> PlatformResult<()> {
+    require(profiles::builtin())?.activate(path, pid, started_at)
 }
 
-pub fn terminate(pid: u32) -> PlatformResult<()> {
-    require(profiles::builtin())?.terminate(pid)
+pub fn terminate(pid: u32, started_at: u64) -> PlatformResult<()> {
+    require(profiles::builtin())?.terminate(pid, started_at)
 }
 
 pub fn generate_with_progress(name: &str, on_step: &dyn Fn(u32)) -> PlatformResult<()> {

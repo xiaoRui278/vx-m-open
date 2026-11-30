@@ -87,16 +87,16 @@ export const useAppStore = defineStore("app", {
         await api.launchInstance(path);
       });
     },
-    async activate(path: string, pid: number | null) {
+    async activate(path: string, pid: number | null, startedAt: number | null) {
       try {
-        await api.activateInstance(path, pid);
+        await api.activateInstance(path, pid, startedAt);
       } catch (e) {
         this.showMessage(String(e), "error");
       }
     },
-    async terminate(pid: number) {
+    async terminate(pid: number, startedAt: number) {
       await this.runLong(t("close"), async () => {
-        await api.terminateInstance(pid);
+        await api.terminateInstance(pid, startedAt);
       });
     },
     async renameCopy(path: string, newName: string) {

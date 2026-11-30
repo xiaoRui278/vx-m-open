@@ -13,8 +13,7 @@ const NAME: &str = "走查测试号A";
 const NAME_RENAMED: &str = "走查测试号A2";
 
 fn read_bundle_id(app: &Path) -> String {
-    let value =
-        plist::Value::from_file(app.join("Contents/Info.plist")).expect("读 Info.plist");
+    let value = plist::Value::from_file(app.join("Contents/Info.plist")).expect("读 Info.plist");
     value
         .as_dictionary()
         .and_then(|d| d.get("CFBundleIdentifier"))
@@ -101,7 +100,10 @@ fn walkthrough_full_flow() {
         bundle_before,
         "改名不改 Bundle ID（账号容器不变）"
     );
-    println!("[4] 改名 ✓ → {}（Bundle ID 保持 {}）", renamed.path, bundle_before);
+    println!(
+        "[4] 改名 ✓ → {}（Bundle ID 保持 {}）",
+        renamed.path, bundle_before
+    );
 
     // 5. 事务化重建：版本应同步到主程序，Bundle ID 不变
     provider::rebuild(&renamed.path).expect("重建不应报错");
@@ -115,15 +117,13 @@ fn walkthrough_full_flow() {
     assert!(!rebuilt.outdated);
     // 残留临时目录应被清理
     for suffix in [".vxmo-tmp", ".vxmo-old"] {
-        let leftover = renamed
-            .path
-            .trim_end_matches(".app")
-            .to_string()
-            + ".app"
-            + suffix;
+        let leftover = renamed.path.trim_end_matches(".app").to_string() + ".app" + suffix;
         assert!(!Path::new(&leftover).exists(), "不应残留 {leftover}");
     }
-    println!("[5] 事务化重建 ✓ 版本 {} Bundle ID 保持", rebuilt.version.unwrap_or_default());
+    println!(
+        "[5] 事务化重建 ✓ 版本 {} Bundle ID 保持",
+        rebuilt.version.unwrap_or_default()
+    );
 
     // 6. 启动 → 激活 → 关闭（屏幕上会短暂出现微信窗口）
     provider::launch(&rebuilt.path).expect("启动不应报错");
@@ -134,12 +134,13 @@ fn walkthrough_full_flow() {
     );
     let running = find_copy(NAME_RENAMED).unwrap();
     let pid = running.pid.unwrap();
-    println!("[6a] 启动 ✓ pid={pid} started_at={}", running.started_at.unwrap_or(0));
+    let started_at = running.started_at.expect("启动后应检测到启动时间");
+    println!("[6a] 启动 ✓ pid={pid} started_at={started_at}");
 
-    provider::activate(&rebuilt.path, Some(pid)).expect("激活不应报错");
+    provider::activate(&rebuilt.path, Some(pid), Some(started_at)).expect("激活不应报错");
     println!("[6b] 激活 ✓");
 
-    provider::terminate(pid).expect("关闭不应报错");
+    provider::terminate(pid, started_at).expect("关闭不应报错");
     wait_for(
         || find_copy(NAME_RENAMED).is_some_and(|t| !t.running),
         15,

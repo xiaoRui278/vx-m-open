@@ -8,7 +8,9 @@ use crate::platform::{provider, LaunchTarget, WeChatInfo};
 use tauri::async_runtime::spawn_blocking;
 use tauri::{AppHandle, Emitter};
 
-async fn run_blocking<T>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String>
+async fn run_blocking<T>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String>
 where
     T: Send + 'static,
 {
@@ -35,13 +37,17 @@ pub async fn launch_instance(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn activate_instance(path: String, pid: Option<u32>) -> Result<(), String> {
-    run_blocking(move || provider::activate(&path, pid)).await
+pub async fn activate_instance(
+    path: String,
+    pid: Option<u32>,
+    started_at: Option<u64>,
+) -> Result<(), String> {
+    run_blocking(move || provider::activate(&path, pid, started_at)).await
 }
 
 #[tauri::command]
-pub async fn terminate_instance(pid: u32) -> Result<(), String> {
-    run_blocking(move || provider::terminate(pid)).await
+pub async fn terminate_instance(pid: u32, started_at: u64) -> Result<(), String> {
+    run_blocking(move || provider::terminate(pid, started_at)).await
 }
 
 #[tauri::command]
@@ -50,7 +56,10 @@ pub async fn generate_copy(app: AppHandle, name: String) -> Result<(), String> {
     // 前端监听 copy-progress 事件逐步点亮步骤与推进进度条
     run_blocking(move || {
         provider::generate_with_progress(&name, &|step| {
-            let _ = app.emit("copy-progress", serde_json::json!({ "step": step, "name": name }));
+            let _ = app.emit(
+                "copy-progress",
+                serde_json::json!({ "step": step, "name": name }),
+            );
         })
     })
     .await
@@ -155,9 +164,7 @@ pub async fn set_main_alias(app: AppHandle, name: String) -> Result<(), String> 
 }
 
 #[tauri::command]
-pub async fn list_instance_remarks(
-    app: AppHandle,
-) -> Result<Vec<config::InstanceRemark>, String> {
+pub async fn list_instance_remarks(app: AppHandle) -> Result<Vec<config::InstanceRemark>, String> {
     run_blocking(move || config::list_instance_remarks(&app)).await
 }
 

@@ -82,11 +82,11 @@ export const listLaunchTargets = () => call<LaunchTarget[]>("list_launch_targets
 export const launchInstance = (path: string) =>
   call<void>("launch_instance", { path });
 
-export const activateInstance = (path: string, pid: number | null) =>
-  call<void>("activate_instance", { path, pid: pid ?? undefined });
+export const activateInstance = (path: string, pid: number | null, startedAt: number | null) =>
+  call<void>("activate_instance", { path, pid: pid ?? undefined, startedAt: startedAt ?? undefined });
 
-export const terminateInstance = (pid: number) =>
-  call<void>("terminate_instance", { pid });
+export const terminateInstance = (pid: number, startedAt: number) =>
+  call<void>("terminate_instance", { pid, startedAt });
 
 export const generateCopy = (name: string) =>
   call<void>("generate_copy", { name });

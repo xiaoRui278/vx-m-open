@@ -361,7 +361,7 @@ function instanceDisplayName(x: LaunchTarget): string | null {
 }
 
 function closeTarget(x: LaunchTarget) {
-  if (x.pid != null) void store.terminate(x.pid);
+  if (x.pid != null && x.startedAt != null) void store.terminate(x.pid, x.startedAt);
 }
 
 const outdatedCount = computed(
@@ -476,7 +476,7 @@ const anyDialogOpen = computed(
               </button>
             </template>
             <template v-else>
-              <button class="btn sm" :disabled="store.busy || anyDialogOpen" @click="store.activate(x.path, x.pid)">
+              <button class="btn sm" :disabled="store.busy || anyDialogOpen" @click="store.activate(x.path, x.pid, x.startedAt)">
                 <span aria-hidden="true" v-html="icons.target"></span>{{ t("activate") }}
               </button>
               <button class="btn danger sm" :disabled="store.busy || anyDialogOpen" @click="closeTarget(x)">
@@ -556,7 +556,7 @@ const anyDialogOpen = computed(
             <button v-if="!opsBlocked" class="btn sm" :disabled="store.busy || anyDialogOpen" @click="openInstanceRemark(x)">
               <span aria-hidden="true" v-html="icons.pencil"></span>{{ t("remark") }}
             </button>
-            <button class="btn sm" :disabled="store.busy || anyDialogOpen" @click="store.activate(x.path, x.pid)">
+            <button class="btn sm" :disabled="store.busy || anyDialogOpen" @click="store.activate(x.path, x.pid, x.startedAt)">
               <span aria-hidden="true" v-html="icons.target"></span>{{ t("activate") }}
             </button>
             <button class="btn danger sm" :disabled="store.busy || anyDialogOpen" @click="closeTarget(x)">

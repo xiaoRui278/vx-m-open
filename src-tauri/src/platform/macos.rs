@@ -17,8 +17,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, Signal, System, Update
 use super::engine::EnginePlatform;
 use super::{LaunchTarget, PlatformResult, WeChatInfo};
 use crate::profiles::schema::{
-    CopyConfig, CopyStrategy, MacOsDetect, MacOsPlatform, MacMultiInstance, SignStrategy,
-    TerminateConfig,
+    CopyConfig, CopyStrategy, MacMultiInstance, MacOsDetect, MacOsPlatform, SignStrategy,
 };
 
 /// 展开候选目录：`~` 前缀替换为用户主目录
@@ -92,10 +91,7 @@ fn running_map(sys: &System, d: &MacOsDetect) -> HashMap<String, (u32, u64)> {
         let Some(idx) = exe.find("/Contents/MacOS/") else {
             continue;
         };
-        map.insert(
-            exe[..idx].to_string(),
-            (pid.as_u32(), process.start_time()),
-        );
+        map.insert(exe[..idx].to_string(), (pid.as_u32(), process.start_time()));
     }
     map
 }
@@ -129,7 +125,10 @@ pub fn launch_targets(
 
     let main = detect(d)?;
     if let Some(path) = &main.path {
-        let (is_running, pid, started_at) = running_state(&running, path);
+        let path = std::fs::canonicalize(path)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| path.clone());
+        let (is_running, pid, started_at) = running_state(&running, &path);
         targets.push(LaunchTarget {
             path: path.clone(),
             app_name: d.app_names[0].clone(),
@@ -157,10 +156,16 @@ pub fn launch_targets(
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.join("Contents/Info.plist").is_file() {
+            let Ok(canonical) = std::fs::canonicalize(&path) else {
+                continue;
+            };
+            let managed_parent = std::fs::canonicalize(&dir)
+                .map(|root| canonical.parent() == Some(root.as_path()))
+                .unwrap_or(false);
+            if !managed_parent || !canonical.join("Contents/Info.plist").is_file() {
                 continue;
             }
-            let Some((bundle_id, version)) = read_bundle_info(&path) else {
+            let Some((bundle_id, version)) = read_bundle_info(&canonical) else {
                 continue;
             };
             let Some(suffix) = bundle_id.strip_prefix(&d.bundle_id_prefix) else {
@@ -174,11 +179,14 @@ pub fn launch_targets(
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let label = app_name.trim_end_matches(".app").to_string();
-            let path_str = path.to_string_lossy().into_owned();
+            let path_str = canonical.to_string_lossy().into_owned();
             let (is_running, pid, started_at) = running_state(&running, &path_str);
             // 版本同步：副本版本 != 主程序版本 → 落后
             let outdated = !version.is_empty()
-                && main.version.as_ref().is_some_and(|v| !v.is_empty() && v != &version);
+                && main
+                    .version
+                    .as_ref()
+                    .is_some_and(|v| !v.is_empty() && v != &version);
             targets.push(LaunchTarget {
                 path: path_str,
                 app_name,
@@ -199,33 +207,119 @@ pub fn launch_targets(
     Ok(targets)
 }
 
-pub fn launch(path: &str) -> PlatformResult<()> {
+fn resolve_managed_app(path: &str, d: &MacOsDetect, allow_main: bool) -> PlatformResult<PathBuf> {
+    let requested = Path::new(path);
+    let app = std::fs::canonicalize(requested)
+        .map_err(|e| format!("无法解析应用路径：{}（{e}）", requested.display()))?;
+    let parent = app
+        .parent()
+        .ok_or_else(|| format!("应用路径异常：{}", app.display()))?;
+    let managed_parent = search_dirs(&d.search_dirs).into_iter().any(|dir| {
+        std::fs::canonicalize(dir)
+            .map(|root| root == parent)
+            .unwrap_or(false)
+    });
+    if !managed_parent {
+        return Err("应用不在本工具管理的目录中".into());
+    }
+    if allow_main {
+        let main = detect(d)?;
+        if let Some(main_path) = main.path {
+            if std::fs::canonicalize(main_path).ok().as_ref() == Some(&app) {
+                return Ok(app);
+            }
+        }
+    }
+    let (copy, _) = ensure_copy(&app, d)?;
+    Ok(copy)
+}
+
+pub fn launch(path: &str, d: &MacOsDetect) -> PlatformResult<()> {
+    let app = resolve_managed_app(path, d, true)?;
     let status = Command::new("/usr/bin/open")
-        .arg(path)
+        .arg(&app)
         .status()
         .map_err(|e| format!("执行 open 失败：{e}"))?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!("启动失败：{path}"))
+        Err(format!("启动失败：{}", app.display()))
     }
 }
 
 /// 激活：macOS 每个 .app 只有一个实例，按路径 open 即可（pid 参数仅 Windows 使用）
-pub fn activate(path: &str, pid: Option<u32>) -> PlatformResult<()> {
-    let _ = pid;
+pub fn activate(
+    path: &str,
+    pid: Option<u32>,
+    started_at: Option<u64>,
+    p: &MacOsPlatform,
+) -> PlatformResult<()> {
+    let app = resolve_managed_app(path, &p.detect, true)?;
+    if let Some(pid) = pid {
+        ensure_managed_process(pid, started_at, p, Some(&app))?;
+    }
     let status = Command::new("/usr/bin/open")
-        .args(["-a", path])
+        .args(["-a"])
+        .arg(&app)
         .status()
         .map_err(|e| format!("执行 open -a 失败：{e}"))?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!("激活失败：{path}"))
+        Err(format!("激活失败：{}", app.display()))
     }
 }
 
-pub fn terminate(pid: u32, tc: &TerminateConfig) -> PlatformResult<()> {
+fn ensure_managed_process(
+    pid: u32,
+    started_at: Option<u64>,
+    p: &MacOsPlatform,
+    expected_app: Option<&Path>,
+) -> PlatformResult<()> {
+    let started_at = started_at.ok_or_else(|| "缺少进程启动时间，无法验证进程身份".to_string())?;
+    let targets = launch_targets(p, None, "")?;
+    if !targets.iter().any(|t| {
+        t.running
+            && t.pid == Some(pid)
+            && t.started_at == Some(started_at)
+            && expected_app.is_none_or(|expected| {
+                std::fs::canonicalize(&t.path).ok().as_ref() == Some(&expected.to_path_buf())
+            })
+    }) {
+        return Err("进程身份校验失败：该进程不属于受管理的微信实例或已重启".into());
+    }
+    let target = Pid::from_u32(pid);
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[target]),
+        true,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+    );
+    let process = sys
+        .process(target)
+        .ok_or_else(|| "进程身份校验失败：进程已退出".to_string())?;
+    let executable_matches = process.exe().is_some_and(|exe| {
+        exe.to_string_lossy().ends_with(&p.detect.executable_suffix)
+            && expected_app.is_none_or(|expected| {
+                let executable_app = exe
+                    .to_string_lossy()
+                    .split("/Contents/MacOS/")
+                    .next()
+                    .map(PathBuf::from);
+                executable_app
+                    .and_then(|app| std::fs::canonicalize(app).ok())
+                    .as_ref()
+                    == Some(&expected.to_path_buf())
+            })
+    });
+    if process.start_time() != started_at || !executable_matches {
+        return Err("进程身份校验失败：PID 已被其他进程复用".into());
+    }
+    Ok(())
+}
+
+pub fn terminate(pid: u32, started_at: u64, p: &MacOsPlatform) -> PlatformResult<()> {
+    ensure_managed_process(pid, Some(started_at), p, None)?;
     let target = Pid::from_u32(pid);
     // 复用同一个 System，只刷新目标进程，避免反复全量扫描
     let mut sys = System::new();
@@ -234,20 +328,23 @@ pub fn terminate(pid: u32, tc: &TerminateConfig) -> PlatformResult<()> {
     sys.refresh_processes(ProcessesToUpdate::Some(&[target]), true);
     match sys.process(target) {
         None => return Ok(()), // 已退出
-        Some(p) => match p.kill_with(Signal::Term) {
+        Some(process) => match process.kill_with(Signal::Term) {
             Some(true) => {}
             _ => return Err(format!("无法向进程 {pid} 发送退出信号")),
         },
     }
-    for _ in 0..tc.max_polls {
-        std::thread::sleep(std::time::Duration::from_millis(tc.poll_interval_ms));
+    for _ in 0..p.terminate.max_polls {
+        std::thread::sleep(std::time::Duration::from_millis(
+            p.terminate.poll_interval_ms,
+        ));
         sys.refresh_processes(ProcessesToUpdate::Some(&[target]), true);
         if sys.process(target).is_none() {
             return Ok(());
         }
     }
-    if let Some(p) = sys.process(target) {
-        p.kill();
+    ensure_managed_process(pid, Some(started_at), p, None)?;
+    if let Some(process) = sys.process(target) {
+        process.kill();
     }
     Ok(())
 }
@@ -362,23 +459,38 @@ fn cleanup_dir(app: &Path) {
     }
 }
 
-/// 确认目标是副本而非主程序：
-/// 目录名不得为主程序 .app 名，且 Bundle ID 为「前缀 + 非空数字编号」
-fn ensure_copy(app: &Path, d: &MacOsDetect) -> PlatformResult<String> {
+/// 确认目标是管理根目录内的副本，返回规范化路径与 Bundle ID。
+fn ensure_copy(app: &Path, d: &MacOsDetect) -> PlatformResult<(PathBuf, String)> {
+    let app = std::fs::canonicalize(app)
+        .map_err(|e| format!("无法解析应用路径：{}（{e}）", app.display()))?;
+    let parent = app
+        .parent()
+        .ok_or_else(|| format!("应用路径异常：{}", app.display()))?;
+    let managed_parent = search_dirs(&d.search_dirs).into_iter().any(|dir| {
+        std::fs::canonicalize(dir)
+            .map(|root| root == parent)
+            .unwrap_or(false)
+    });
+    if !managed_parent {
+        return Err("应用不在本工具管理的目录中".into());
+    }
     if let Some(name) = app.file_name().and_then(|n| n.to_str()) {
         if d.app_names.iter().any(|n| n == name) {
             return Err("不能对主程序执行此操作".into());
         }
     }
     let (bundle_id, _) =
-        read_bundle_info(app).ok_or_else(|| format!("无法读取应用信息：{}", app.display()))?;
+        read_bundle_info(&app).ok_or_else(|| format!("无法读取应用信息：{}", app.display()))?;
     let Some(suffix) = bundle_id.strip_prefix(&d.bundle_id_prefix) else {
         return Err("该应用不是本工具识别的微信副本".into());
     };
     if suffix.is_empty() {
         return Err("不能对主程序执行此操作".into());
     }
-    Ok(bundle_id)
+    if !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("副本 Bundle ID 后缀必须是数字".into());
+    }
+    Ok((app, bundle_id))
 }
 
 fn is_running(app: &Path, d: &MacOsDetect) -> bool {
@@ -453,10 +565,10 @@ pub fn generate_with_progress(
     };
     let src = PathBuf::from(src);
     let name = sanitize_name(name, &main_app_stems(&p.detect))?;
-    let bundle_id = p
-        .multi_instance
-        .bundle_id_pattern
-        .replace("{n}", &next_bundle_number(&p.detect, &p.multi_instance)?.to_string());
+    let bundle_id = p.multi_instance.bundle_id_pattern.replace(
+        "{n}",
+        &next_bundle_number(&p.detect, &p.multi_instance)?.to_string(),
+    );
 
     // 目标目录优先选主程序所在目录，权限不足时逐个回退
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -506,8 +618,7 @@ fn generate_one(
 /// 重命名副本：Bundle ID 不变（数据容器与账号数据不受影响），
 /// 仅改显示名 + 目录名 + 重签名
 pub fn rename(path: &str, new_name: &str, p: &MacOsPlatform) -> PlatformResult<()> {
-    let app = PathBuf::from(path);
-    ensure_copy(&app, &p.detect)?;
+    let (app, _) = ensure_copy(Path::new(path), &p.detect)?;
     let name = sanitize_name(new_name, &main_app_stems(&p.detect))?;
     if is_running(&app, &p.detect) {
         return Err("副本正在运行，请先关闭再改名".into());
@@ -526,14 +637,17 @@ pub fn rename(path: &str, new_name: &str, p: &MacOsPlatform) -> PlatformResult<(
 /// 删除副本：按 profile 删除策略执行（macOS 优先废纸篓），账号数据保留在独立容器中
 pub fn delete(path: &str, p: &MacOsPlatform) -> PlatformResult<()> {
     use crate::profiles::schema::DeleteStrategy;
-    let app = PathBuf::from(path);
-    ensure_copy(&app, &p.detect)?;
+    let (app, _) = ensure_copy(Path::new(path), &p.detect)?;
     if is_running(&app, &p.detect) {
         return Err("副本正在运行，请先关闭再删除".into());
     }
     match p.delete {
-        DeleteStrategy::MoveToTrash => trash::delete(app).map_err(|e| format!("移到废纸篓失败：{e}")),
-        DeleteStrategy::RemoveDir => std::fs::remove_dir_all(app).map_err(|e| format!("删除失败：{e}")),
+        DeleteStrategy::MoveToTrash => {
+            trash::delete(app).map_err(|e| format!("移到废纸篓失败：{e}"))
+        }
+        DeleteStrategy::RemoveDir => {
+            std::fs::remove_dir_all(app).map_err(|e| format!("删除失败：{e}"))
+        }
         DeleteStrategy::Unsupported => Err("此应用不支持删除操作".into()),
     }
 }
@@ -547,8 +661,7 @@ pub fn delete(path: &str, p: &MacOsPlatform) -> PlatformResult<()> {
 /// 极小窗口说明：第 3-4 步之间进程被杀会留下 `{name}.app.vxmo-old`（新
 /// 副本未就位），下次重建同名副本时会自动清理；不为此引入恢复扫描。
 pub fn rebuild(path: &str, p: &MacOsPlatform) -> PlatformResult<()> {
-    let app = PathBuf::from(path);
-    let bundle_id = ensure_copy(&app, &p.detect)?;
+    let (app, bundle_id) = ensure_copy(Path::new(path), &p.detect)?;
     if is_running(&app, &p.detect) {
         return Err("副本正在运行，请先关闭再重建".into());
     }
@@ -652,15 +765,20 @@ impl EnginePlatform for MacOsPlatform {
     }
 
     fn launch(&self, path: &str) -> PlatformResult<()> {
-        launch(path)
+        launch(path, &self.detect)
     }
 
-    fn activate(&self, path: &str, pid: Option<u32>) -> PlatformResult<()> {
-        activate(path, pid)
+    fn activate(
+        &self,
+        path: &str,
+        pid: Option<u32>,
+        started_at: Option<u64>,
+    ) -> PlatformResult<()> {
+        activate(path, pid, started_at, self)
     }
 
-    fn terminate(&self, pid: u32) -> PlatformResult<()> {
-        terminate(pid, &self.terminate)
+    fn terminate(&self, pid: u32, started_at: u64) -> PlatformResult<()> {
+        terminate(pid, started_at, self)
     }
 
     fn generate_with_progress(&self, name: &str, on_step: &dyn Fn(u32)) -> PlatformResult<()> {
@@ -683,6 +801,203 @@ impl EnginePlatform for MacOsPlatform {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profiles::strategy::{DetectStrategy, VersionStrategy};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path =
+                std::env::temp_dir().join(format!("vxmo-{label}-{}-{nonce}", std::process::id()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_detect(search_dir: &Path) -> MacOsDetect {
+        MacOsDetect {
+            strategy: DetectStrategy::BundleScan,
+            app_names: vec!["WeChat.app".into()],
+            bundle_id_prefix: "com.tencent.xinWeChat".into(),
+            search_dirs: vec![search_dir.to_string_lossy().into_owned()],
+            executable_suffix: "/Contents/MacOS/WeChat".into(),
+            version_strategy: VersionStrategy::PlistKey,
+            version_key: "CFBundleShortVersionString".into(),
+        }
+    }
+
+    fn test_platform(search_dir: &Path) -> MacOsPlatform {
+        let mut platform = crate::profiles::builtin().macos.clone().unwrap();
+        platform.detect = test_detect(search_dir);
+        platform.detect.executable_suffix = "/Contents/MacOS/Runner".into();
+        platform
+    }
+
+    fn write_app(parent: &Path, name: &str, bundle_id: &str) -> PathBuf {
+        let app = parent.join(name);
+        std::fs::create_dir_all(app.join("Contents")).unwrap();
+        let mut info = plist::Value::Dictionary(plist::Dictionary::new());
+        info.as_dictionary_mut().unwrap().insert(
+            "CFBundleIdentifier".into(),
+            plist::Value::String(bundle_id.into()),
+        );
+        info.as_dictionary_mut().unwrap().insert(
+            "CFBundleShortVersionString".into(),
+            plist::Value::String("4.1.15".into()),
+        );
+        info.to_file_xml(app.join("Contents/Info.plist")).unwrap();
+        app
+    }
+
+    fn write_launchable_app(parent: &Path, name: &str, bundle_id: &str) -> PathBuf {
+        let app = write_app(parent, name, bundle_id);
+        let contents = app.join("Contents");
+        let mut info = plist::Value::from_file(contents.join("Info.plist")).unwrap();
+        let dict = info.as_dictionary_mut().unwrap();
+        dict.insert(
+            "CFBundleExecutable".into(),
+            plist::Value::String("Runner".into()),
+        );
+        dict.insert(
+            "CFBundlePackageType".into(),
+            plist::Value::String("APPL".into()),
+        );
+        dict.insert("LSBackgroundOnly".into(), plist::Value::Boolean(true));
+        info.to_file_xml(contents.join("Info.plist")).unwrap();
+        let executable = contents.join("MacOS/Runner");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::copy("/bin/cat", &executable).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        app
+    }
+
+    #[test]
+    fn ensure_copy_rejects_non_numeric_bundle_suffix() {
+        let temp = TempDir::new("bad-suffix");
+        let detect = test_detect(&temp.0);
+        let app = write_app(&temp.0, "Evil.app", "com.tencent.xinWeChatEVIL");
+
+        assert!(ensure_copy(&app, &detect).is_err());
+    }
+
+    #[test]
+    fn ensure_copy_rejects_copy_outside_search_dirs() {
+        let temp = TempDir::new("outside-root");
+        let allowed = temp.0.join("Applications");
+        std::fs::create_dir_all(&allowed).unwrap();
+        let detect = test_detect(&allowed);
+        let app = write_app(&temp.0, "Outside.app", "com.tencent.xinWeChat2");
+
+        assert!(ensure_copy(&app, &detect).is_err());
+    }
+
+    #[test]
+    fn ensure_copy_rejects_symlink_escape() {
+        let temp = TempDir::new("symlink-escape");
+        let allowed = temp.0.join("Applications");
+        std::fs::create_dir_all(&allowed).unwrap();
+        let detect = test_detect(&allowed);
+        let outside = write_app(&temp.0, "Outside.app", "com.tencent.xinWeChat2");
+        let linked = allowed.join("Linked.app");
+        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+
+        assert!(ensure_copy(&linked, &detect).is_err());
+    }
+
+    #[test]
+    fn ensure_copy_accepts_numeric_copy_inside_search_dir() {
+        let temp = TempDir::new("valid-copy");
+        let detect = test_detect(&temp.0);
+        let app = write_app(&temp.0, "Work.app", "com.tencent.xinWeChat2");
+
+        let (_, bundle_id) = ensure_copy(&app, &detect).unwrap();
+        assert_eq!(bundle_id, "com.tencent.xinWeChat2");
+    }
+
+    #[test]
+    fn launch_rejects_app_outside_managed_dirs() {
+        let temp = TempDir::new("launch-outside");
+        let app = write_launchable_app(&temp.0, "Outside.app", "com.example.outside");
+
+        let err = super::super::provider::launch(&app.to_string_lossy()).unwrap_err();
+        assert!(err.contains("不在本工具管理的目录中"), "{err}");
+    }
+
+    #[test]
+    fn activate_rejects_app_outside_managed_dirs() {
+        let temp = TempDir::new("activate-outside");
+        let app = write_launchable_app(&temp.0, "Outside.app", "com.example.outside");
+
+        let err = super::super::provider::activate(&app.to_string_lossy(), None, None).unwrap_err();
+        assert!(err.contains("不在本工具管理的目录中"), "{err}");
+    }
+
+    #[test]
+    fn process_identity_rejects_mismatched_start_time() {
+        let err = super::super::provider::activate(
+            "/Applications/WeChat.app",
+            Some(std::process::id()),
+            Some(1),
+        )
+        .unwrap_err();
+        assert!(err.contains("进程身份"), "{err}");
+    }
+
+    #[test]
+    fn terminate_accepts_managed_process_with_matching_identity() {
+        let temp = TempDir::new("managed-process");
+        let platform = test_platform(&temp.0);
+        let app = write_launchable_app(&temp.0, "Work.app", "com.tencent.xinWeChat2");
+        let other = write_launchable_app(&temp.0, "Other.app", "com.tencent.xinWeChat3");
+        let app = std::fs::canonicalize(app).unwrap();
+        let other = std::fs::canonicalize(other).unwrap();
+        let mut child = Command::new(app.join("Contents/MacOS/Runner"))
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let started_at = loop {
+            let mut sys = System::new();
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&[Pid::from_u32(pid)]),
+                true,
+                ProcessRefreshKind::nothing(),
+            );
+            if let Some(started) = sys.process(Pid::from_u32(pid)).map(|p| p.start_time()) {
+                break started;
+            }
+            assert!(std::time::Instant::now() < deadline, "测试进程应启动");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+
+        ensure_managed_process(pid, Some(started_at), &platform, Some(&app)).unwrap();
+        assert!(ensure_managed_process(pid, Some(started_at), &platform, Some(&other)).is_err());
+        terminate(pid, started_at, &platform).unwrap();
+        assert!(child.try_wait().unwrap().is_some(), "受管进程应被关闭");
+    }
+
+    #[test]
+    fn terminate_rejects_unmanaged_process() {
+        let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let result = super::super::provider::terminate(child.id(), 0);
+        let _ = child.kill();
+        let _ = child.wait();
+
+        assert!(result.is_err());
+    }
 
     /// 原子换位：正常路径 —— tmp 就位 dest，旧副本停在 old
     #[test]

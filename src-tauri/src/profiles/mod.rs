@@ -143,7 +143,9 @@ fn validate(p: &AppProfile) -> Result<(), String> {
             || d.executable_suffix.trim().is_empty()
             || d.version_key.trim().is_empty()
         {
-            return Err("macOS detect：bundleIdPrefix / executableSuffix / versionKey 不能为空".into());
+            return Err(
+                "macOS detect：bundleIdPrefix / executableSuffix / versionKey 不能为空".into(),
+            );
         }
         let mi = &m.multi_instance;
         if !mi.bundle_id_pattern.contains("{n}") {
@@ -156,7 +158,9 @@ fn validate(p: &AppProfile) -> Result<(), String> {
             return Err("macOS multiInstance：displayNameKeys 不能为空".into());
         }
         if m.terminate.strategy == strategy::TerminateStrategy::SigtermThenKill
-            && (m.terminate.grace_ms == 0 || m.terminate.poll_interval_ms == 0 || m.terminate.max_polls == 0)
+            && (m.terminate.grace_ms == 0
+                || m.terminate.poll_interval_ms == 0
+                || m.terminate.max_polls == 0)
         {
             return Err("macOS terminate：SigtermThenKill 需要正数的 grace/poll 参数".into());
         }

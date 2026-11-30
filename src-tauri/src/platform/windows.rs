@@ -15,17 +15,17 @@ use std::time::{Duration, Instant};
 
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, DuplicateHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, DuplicateHandle, GetLastError, FILETIME, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, Thread32First, Thread32Next,
-    TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, PROCESSENTRY32W, THREADENTRY32,
+    PROCESSENTRY32W, TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, THREADENTRY32,
 };
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, GetCurrentProcess, OpenProcess, QueryFullProcessImageNameW, ResumeThread,
-    TerminateProcess, WaitForSingleObject, CREATE_SUSPENDED, PROCESS_INFORMATION,
-    PROCESS_DUP_HANDLE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateProcessW, GetCurrentProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
+    ResumeThread, TerminateProcess, WaitForSingleObject, CREATE_SUSPENDED, PROCESS_DUP_HANDLE,
+    PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTUPINFOW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -39,7 +39,6 @@ use windows_sys::Wdk::System::SystemInformation::NtQuerySystemInformation;
 use super::engine::EnginePlatform;
 use super::{LaunchTarget, PlatformResult, WeChatInfo};
 use crate::profiles::schema::{WindowsDetect, WindowsPlatform};
-
 
 // version.dll 的文件版本查询 API（windows-sys 本 crate 未启用对应 feature，手动链接）
 #[link(name = "version")]
@@ -71,7 +70,10 @@ const WAIT_OBJECT_0: u32 = 0;
 const NO_COPY: &str = "Windows 端直接多开微信本体，无需副本，此操作不可用";
 
 fn to_wide(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 /// 启动时注册表 / 默认路径都找不到 exe 时的提示
@@ -122,7 +124,11 @@ fn registry_install_dir(subkey: &str, value_name: &str) -> Option<String> {
     let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     let s = String::from_utf16_lossy(&buf[..len]);
     let s = s.trim_end_matches(['\\', '/']);
-    if s.is_empty() { None } else { Some(s.to_string()) }
+    if s.is_empty() {
+        None
+    } else {
+        Some(s.to_string())
+    }
 }
 
 /// 安装目录下找版本子目录（形如 4.0.3.22）内的 exe，取版本最高的
@@ -200,7 +206,13 @@ fn exe_file_version(path: &Path) -> Option<String> {
         }
         let v = ffi.product_version_ms;
         let l = ffi.product_version_ls;
-        Some(format!("{}.{}.{}.{}", v >> 16, v & 0xFFFF, l >> 16, l & 0xFFFF))
+        Some(format!(
+            "{}.{}.{}.{}",
+            v >> 16,
+            v & 0xFFFF,
+            l >> 16,
+            l & 0xFFFF
+        ))
     }
 }
 
@@ -260,18 +272,7 @@ pub fn launch_targets(
     let Some(exe) = info.path.clone() else {
         return Ok(Vec::new());
     };
-    let exe_lower = exe
-        .trim_start_matches(r"\\?\")
-        .to_ascii_lowercase();
-    // 按进程映像名匹配（profile 声明的 exe 名），路径全串比对易受
-    // \\?\ 前缀、8.3 短路径、注册表路径陈旧等影响而漏检运行实例
-    let exe_name = Path::new(&exe)
-        .file_name()
-        .map(|n| n.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-
-    // 只刷新所需进程信息（exe + cmd，cmd 用于排除 Chromium 子进程），
-    // 避免 new_all 全量枚举的额外开销；cmd 默认不刷新，必须显式指定
+    // 只按检测到的完整路径匹配，避免同名进程被误认为微信实例。
     let mut sys = System::new();
     sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
@@ -284,11 +285,10 @@ pub fn launch_targets(
         .processes()
         .values()
         .filter(|p| {
-            let name_hit = p.name().to_string_lossy().to_ascii_lowercase() == exe_name;
             let path_hit = p
                 .exe()
-                .is_some_and(|e: &Path| e.to_string_lossy().to_ascii_lowercase() == exe_lower);
-            (name_hit || path_hit)
+                .is_some_and(|e: &Path| normalized_path(e) == normalized_path(Path::new(&exe)));
+            path_hit
                 // 排除 Chromium 风格子进程（--type=renderer 等）
                 && !p.cmd().iter().any(|a| a.to_string_lossy().starts_with("--type="))
         })
@@ -409,10 +409,7 @@ fn query_object_string(handle: HANDLE, class: i32) -> Option<String> {
 
 /// 返回 (是否关闭了至少一个目标互斥体, 进程持有的 Mutant 名称样本)
 /// 互斥体名按 profile 声明的片段宽松匹配
-fn close_wechat_mutex(
-    pid: u32,
-    mutex_marks: &[String],
-) -> Result<(bool, Vec<String>), String> {
+fn close_wechat_mutex(pid: u32, mutex_marks: &[String]) -> Result<(bool, Vec<String>), String> {
     let target = unsafe { OpenProcess(PROCESS_DUP_HANDLE, 0, pid) };
     if target.is_null() {
         return Err(format!("无法打开微信进程（PID {pid}）"));
@@ -473,7 +470,15 @@ fn close_wechat_mutex_inner(
         // 先复制到本进程再查询，避免直接操作远程句柄
         let mut dup: HANDLE = std::ptr::null_mut();
         if unsafe {
-            DuplicateHandle(target, e.handle_value as HANDLE, me, &mut dup, 0, 0, DUPLICATE_SAME_ACCESS)
+            DuplicateHandle(
+                target,
+                e.handle_value as HANDLE,
+                me,
+                &mut dup,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
         } == 0
         {
             continue;
@@ -493,9 +498,7 @@ fn close_wechat_mutex_inner(
                 }
             }
             if type_str == "Mutant"
-                && obj_name.is_some_and(|n| {
-                    mutex_marks.iter().any(|mark| n.contains(mark))
-                })
+                && obj_name.is_some_and(|n| mutex_marks.iter().any(|mark| n.contains(mark)))
             {
                 // 在源进程内关闭原句柄
                 let closed = unsafe {
@@ -521,46 +524,89 @@ fn close_wechat_mutex_inner(
 
 // ---------- 启动 / 激活 / 关闭 ----------
 
-/// 按镜像名快照当前存活的微信进程 pid 集合（exe_names 中的名字，小写比对）
-fn snapshot_wechat_pids(exe_names: &[String]) -> std::collections::HashSet<u32> {
-    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    let mut pids = std::collections::HashSet::new();
-    if snap == INVALID_HANDLE_VALUE {
-        return pids;
+/// 规范化 Windows 路径，消除盘符大小写、斜杠与 `\\?\` 前缀差异。
+fn normalized_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .replace('/', r"\")
+        .to_ascii_lowercase()
+}
+
+fn managed_executable(path: &str, w: &WindowsDetect) -> PlatformResult<()> {
+    let detected = std::fs::canonicalize(
+        detect(w)?
+            .path
+            .ok_or_else(|| "未检测到微信主程序".to_string())?,
+    )
+    .map_err(|e| format!("无法解析微信主程序路径：{e}"))?;
+    let requested = std::fs::canonicalize(path).map_err(|e| format!("无法解析应用路径：{e}"))?;
+    if normalized_path(&requested) != normalized_path(&detected) {
+        return Err("应用路径不是当前检测到的微信主程序".into());
     }
-    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
-    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-    unsafe {
-        if Process32FirstW(snap, &mut entry) != 0 {
-            loop {
-                let name = String::from_utf16_lossy(
-                    &entry.szExeFile[..entry
-                        .szExeFile
-                        .iter()
-                        .position(|&c| c == 0)
-                        .unwrap_or(entry.szExeFile.len())],
-                )
-                .to_ascii_lowercase();
-                if exe_names.iter().any(|e| e.eq_ignore_ascii_case(&name)) && entry.th32ProcessID != 0 {
-                    pids.insert(entry.th32ProcessID);
-                }
-                if Process32NextW(snap, &mut entry) == 0 {
-                    break;
-                }
-            }
-        }
-        CloseHandle(snap);
+    Ok(())
+}
+
+fn ensure_managed_process(pid: u32, started_at: u64, w: &WindowsDetect) -> PlatformResult<()> {
+    let exe = std::fs::canonicalize(
+        detect(w)?
+            .path
+            .ok_or_else(|| "未检测到微信主程序".to_string())?,
+    )
+    .map_err(|e| format!("无法解析微信主程序路径：{e}"))?;
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .with_exe(UpdateKind::OnlyIfNotSet)
+            .with_cmd(UpdateKind::OnlyIfNotSet),
+    );
+    let target = sys
+        .process(sysinfo::Pid::from_u32(pid))
+        .ok_or_else(|| "进程身份校验失败：进程已退出".to_string())?;
+    if target.start_time() != started_at
+        || target
+            .exe()
+            .is_none_or(|p| normalized_path(p) != normalized_path(&exe))
+        || target
+            .cmd()
+            .iter()
+            .any(|a| a.to_string_lossy().starts_with("--type="))
+    {
+        return Err("进程身份校验失败：PID 已被其他进程复用或不是受管理的微信实例".into());
     }
-    pids
+    Ok(())
+}
+
+/// 按检测到的完整 exe 路径快照当前存活的微信进程 pid 集合。
+fn snapshot_wechat_pids(exe: &str) -> std::collections::HashSet<u32> {
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .with_exe(UpdateKind::OnlyIfNotSet)
+            .with_cmd(UpdateKind::OnlyIfNotSet),
+    );
+    sys.processes()
+        .values()
+        .filter(|p| {
+            p.exe()
+                .is_some_and(|path| normalized_path(path) == normalized_path(Path::new(exe)))
+                && !p
+                    .cmd()
+                    .iter()
+                    .any(|a| a.to_string_lossy().starts_with("--type="))
+        })
+        .map(|p| p.pid().as_u32())
+        .collect()
 }
 
 /// 以挂起方式启动微信，恢复执行后轮询关闭单实例互斥体
 /// （exe 名与互斥体片段均来自 profile 声明）
-pub fn launch(
-    path: &str,
-    exe_names: &[String],
-    mutex_marks: &[String],
-) -> PlatformResult<()> {
+pub fn launch(path: &str, w: &WindowsDetect, mutex_marks: &[String]) -> PlatformResult<()> {
+    managed_executable(path, w)?;
+    let before = snapshot_wechat_pids(path);
     let exe_wide = to_wide(path);
     let mut cmdline = to_wide(&format!("\"{path}\""));
     let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
@@ -582,28 +628,34 @@ pub fn launch(
         )
     };
     if ok == 0 {
-        return Err(format!(
-            "启动微信失败（Win32 错误码 {}）",
-            unsafe { GetLastError() }
-        ));
+        return Err(format!("启动微信失败（Win32 错误码 {}）", unsafe {
+            GetLastError()
+        }));
     }
     let pid = pi.dwProcessId;
+    if unsafe { ResumeThread(pi.hThread) } == u32::MAX {
+        let error = unsafe { GetLastError() };
+        unsafe {
+            TerminateProcess(pi.hProcess, 1);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+        return Err(format!("恢复微信进程失败（Win32 错误码 {error}）"));
+    }
     unsafe {
-        ResumeThread(pi.hThread);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     }
 
     // 微信可能在启动器模式下由首进程拉起真正的主进程后自行退出，
-    // 因此按「镜像名 + 新出现 pid」监测全部微信进程，而不是只盯启动 pid。
-    let before = snapshot_wechat_pids(exe_names);
+    // 因此按「完整 exe 路径 + 新出现 pid」监测全部微信进程，而不是只盯启动 pid。
     let started = Instant::now();
     let deadline = started + Duration::from_secs(12);
     let mut last_names: Vec<String> = Vec::new();
     let mut last_err: Option<String> = None;
     while Instant::now() < deadline {
         // 当前存活的候选目标：新出现的微信进程 + 启动 pid（若仍存活且是微信同名进程）
-        let mut current = snapshot_wechat_pids(exe_names);
+        let mut current = snapshot_wechat_pids(path);
         let launched_alive = current.contains(&pid);
         current.retain(|p| !before.contains(p) || *p == pid);
         if current.is_empty() && !launched_alive {
@@ -612,7 +664,11 @@ pub fn launch(
         }
         // 优先处理新出现的 pid（可能是真正的主进程）
         let ordered: Vec<u32> = {
-            let mut new_pids: Vec<u32> = current.iter().copied().filter(|p| !before.contains(p)).collect();
+            let mut new_pids: Vec<u32> = current
+                .iter()
+                .copied()
+                .filter(|p| !before.contains(p))
+                .collect();
             new_pids.sort_unstable();
             if launched_alive && !new_pids.contains(&pid) {
                 new_pids.push(pid);
@@ -641,7 +697,7 @@ pub fn launch(
     }
     // 超时判定：任意新微信进程或启动进程仍存活即视为启动成功（互斥体可能
     // 已改名或该版本无需解除；多开冲突会在用户实际第二次启动时才暴露）
-    let alive_now = snapshot_wechat_pids(exe_names);
+    let alive_now = snapshot_wechat_pids(path);
     let any_alive = alive_now.iter().any(|p| !before.contains(p) || *p == pid);
     if any_alive {
         return Ok(());
@@ -666,11 +722,17 @@ unsafe extern "system" fn enum_proc(hwnd: HANDLE, lparam: isize) -> i32 {
 }
 
 /// 按 PID 激活窗口（多实例共用同一 exe 路径，只能按进程区分）
-pub fn activate(path: &str, pid: Option<u32>) -> PlatformResult<()> {
-    let _ = path;
+pub fn activate(
+    path: &str,
+    pid: Option<u32>,
+    started_at: Option<u64>,
+    w: &WindowsDetect,
+) -> PlatformResult<()> {
+    managed_executable(path, w)?;
     let Some(pid) = pid else {
         return Err("缺少进程 ID，无法激活窗口".into());
     };
+    ensure_managed_process(pid, started_at.unwrap_or(0), w)?;
     let mut wins: Vec<HANDLE> = Vec::new();
     unsafe { EnumWindows(Some(enum_proc), &mut wins as *mut _ as isize) };
     for hwnd in wins {
@@ -717,7 +779,7 @@ fn main_thread_id(pid: u32) -> Option<u32> {
 
 /// 快照 pid 的全部后代进程（BFS 遍历父→子映射），返回 (pid, exe 文件名)。
 /// 必须在主进程退出前调用：主进程死后子进程被系统收养，父指针失效无法再定位。
-fn descendant_pids(pid: u32) -> Vec<(u32, String)> {
+fn descendant_pids(pid: u32) -> Vec<(u32, u64, String)> {
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap == INVALID_HANDLE_VALUE {
         return Vec::new();
@@ -742,7 +804,7 @@ fn descendant_pids(pid: u32) -> Vec<(u32, String)> {
         }
         CloseHandle(snap);
     }
-    let mut result: Vec<(u32, String)> = Vec::new();
+    let mut result: Vec<(u32, u64, String)> = Vec::new();
     let mut queue = vec![pid];
     let mut i = 0;
     while i < queue.len() {
@@ -751,11 +813,48 @@ fn descendant_pids(pid: u32) -> Vec<(u32, String)> {
         for &(p, parent, ref name) in &procs {
             if parent == cur && p != 0 && !queue.contains(&p) {
                 queue.push(p);
-                result.push((p, name.clone()));
+                if let Some(started_at) = current_process_start_time(p) {
+                    result.push((p, started_at, name.clone()));
+                }
             }
         }
     }
     result
+}
+
+fn current_process_start_time(pid: u32) -> Option<u64> {
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[sysinfo::Pid::from_u32(pid)]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    sys.process(sysinfo::Pid::from_u32(pid))
+        .map(|process| process.start_time())
+}
+
+fn handle_start_time(handle: HANDLE) -> Option<u64> {
+    let mut created = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let mut exit = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let mut kernel = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let mut user = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    if unsafe { GetProcessTimes(handle, &mut created, &mut exit, &mut kernel, &mut user) } == 0 {
+        return None;
+    }
+    let ticks = ((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64;
+    Some(ticks / 10_000_000 - 11_644_473_600)
 }
 
 /// 查询进程可执行文件名（不含路径，小写），失败返回 None
@@ -763,12 +862,7 @@ fn process_image_name(handle: HANDLE) -> Option<String> {
     let mut buf = [0u16; 1024];
     let mut size = buf.len() as u32;
     let ok = unsafe {
-        QueryFullProcessImageNameW(
-            handle,
-            PROCESS_NAME_WIN32,
-            buf.as_mut_ptr(),
-            &mut size,
-        )
+        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut size)
     };
     if ok == 0 {
         return None;
@@ -781,7 +875,10 @@ fn process_image_name(handle: HANDLE) -> Option<String> {
 
 /// 终止单个帮手进程。收割前校验 exe 名与快照一致，防止收割窗口内 pid 复用
 /// 或快照孤儿误配时误杀无关进程；进程已消失则静默跳过
-fn kill_process_hard(pid: u32, exe_name: &str) {
+fn kill_process_hard(pid: u32, started_at: u64, exe_name: &str) {
+    if current_process_start_time(pid) != Some(started_at) {
+        return;
+    }
     let handle = unsafe {
         OpenProcess(
             PROCESS_SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
@@ -792,8 +889,8 @@ fn kill_process_hard(pid: u32, exe_name: &str) {
     if handle.is_null() {
         return; // 已不存在
     }
-    let matches = process_image_name(handle)
-        .is_some_and(|name| name == exe_name.to_ascii_lowercase());
+    let matches = handle_start_time(handle) == Some(started_at)
+        && process_image_name(handle).is_some_and(|name| name == exe_name.to_ascii_lowercase());
     if matches {
         // 给 200ms 余量让其在微信正常关闭流程中自行退出，未退再强杀
         if unsafe { WaitForSingleObject(handle, 200) } != WAIT_OBJECT_0 {
@@ -807,25 +904,37 @@ fn kill_process_hard(pid: u32, exe_name: &str) {
 }
 
 /// 先 WM_QUIT 优雅退出主进程，2 秒未退出再强制结束；随后收割残留的帮手子进程
-pub fn terminate(pid: u32) -> PlatformResult<()> {
+pub fn terminate(pid: u32, started_at: u64, w: &WindowsDetect) -> PlatformResult<()> {
+    ensure_managed_process(pid, started_at, w)?;
     // 必须在主进程退出前快照子进程树，死后父指针失效
     let children = descendant_pids(pid);
+    let handle = unsafe {
+        OpenProcess(
+            PROCESS_SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            pid,
+        )
+    };
+    if handle.is_null() {
+        return Err(format!("无法打开微信进程（PID {pid}）"));
+    }
+    if handle_start_time(handle) != Some(started_at) {
+        unsafe { CloseHandle(handle) };
+        return Err("进程身份校验失败：PID 已被其他进程复用".into());
+    }
     if let Some(tid) = main_thread_id(pid) {
         unsafe { PostThreadMessageW(tid, WM_QUIT, 0, 0) };
     }
-    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
-    if !handle.is_null() {
-        if unsafe { WaitForSingleObject(handle, 2000) } != WAIT_OBJECT_0 {
-            unsafe {
-                TerminateProcess(handle, 1);
-                let _ = WaitForSingleObject(handle, 3000);
-            }
+    if unsafe { WaitForSingleObject(handle, 2000) } != WAIT_OBJECT_0 {
+        unsafe {
+            TerminateProcess(handle, 1);
+            let _ = WaitForSingleObject(handle, 3000);
         }
-        unsafe { CloseHandle(handle) };
     }
+    unsafe { CloseHandle(handle) };
     // 正常退出时微信会自己带走帮手，此处只兜底收割残留者
-    for (child, name) in children {
-        kill_process_hard(child, &name);
+    for (child, started, name) in children {
+        kill_process_hard(child, started, &name);
     }
     Ok(())
 }
@@ -846,15 +955,20 @@ impl EnginePlatform for WindowsPlatform {
     }
 
     fn launch(&self, path: &str) -> PlatformResult<()> {
-        launch(path, &self.detect.exe_names, &self.multi_instance.mutex_marks)
+        launch(path, &self.detect, &self.multi_instance.mutex_marks)
     }
 
-    fn activate(&self, path: &str, pid: Option<u32>) -> PlatformResult<()> {
-        activate(path, pid)
+    fn activate(
+        &self,
+        path: &str,
+        pid: Option<u32>,
+        started_at: Option<u64>,
+    ) -> PlatformResult<()> {
+        activate(path, pid, started_at, &self.detect)
     }
 
-    fn terminate(&self, pid: u32) -> PlatformResult<()> {
-        terminate(pid)
+    fn terminate(&self, pid: u32, started_at: u64) -> PlatformResult<()> {
+        terminate(pid, started_at, &self.detect)
     }
 
     fn generate_with_progress(&self, _name: &str, _on_step: &dyn Fn(u32)) -> PlatformResult<()> {
@@ -871,5 +985,26 @@ impl EnginePlatform for WindowsPlatform {
 
     fn rebuild(&self, _path: &str) -> PlatformResult<()> {
         Err(NO_COPY.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalized_path_ignores_case_prefix_and_slashes() {
+        assert_eq!(
+            normalized_path(Path::new(r"\\?\C:\Program Files\WeChat\WeChat.exe")),
+            normalized_path(Path::new("c:/program files/wechat/wechat.exe"))
+        );
+    }
+
+    #[test]
+    fn normalized_path_distinguishes_different_directories() {
+        assert_ne!(
+            normalized_path(Path::new(r"C:\Program Files\WeChat\WeChat.exe")),
+            normalized_path(Path::new(r"C:\Temp\WeChat.exe"))
+        );
     }
 }
