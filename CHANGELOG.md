@@ -10,6 +10,19 @@
 
 ---
 
+## [1.3.1] - 2026-11-30
+
+### Security
+- 后端校验应用路径、macOS 副本 Bundle ID 与符号链接逃逸，管理操作仅作用于受管理目录中的应用
+- 激活与关闭流程绑定 PID、进程启动时间和可执行路径，防止进程身份误判与 PID 复用风险
+- Windows 启动、关闭与子进程收割使用经过验证的进程身份和句柄，避免误操作其他进程
+
+### Fixed
+- 修复 macOS 系统路径规范化后副本运行状态可能无法匹配的问题
+- Windows 启动恢复线程失败时返回明确错误并清理新创建的进程
+
+---
+
 ## [1.3.0] - 2026-11-23
 
 ### Added
@@ -113,7 +126,8 @@
 >
 > ⚠️ 微信版本更新可能使多开机制失效，本工具会尽力跟进适配，但不作任何保证。详见 [DISCLAIMER.md](DISCLAIMER.md)。
 
-[未发布 / Unreleased]: https://github.com/xiaoRui278/vx-m-open/compare/v1.3.0...HEAD
+[未发布 / Unreleased]: https://github.com/xiaoRui278/vx-m-open/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/xiaoRui278/vx-m-open/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/xiaoRui278/vx-m-open/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/xiaoRui278/vx-m-open/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/xiaoRui278/vx-m-open/compare/v1.0.2...v1.1.0

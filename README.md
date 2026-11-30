@@ -185,12 +185,13 @@ src/                        # 前端（Vue 3 + TypeScript）
 - [x] M6 应用内自动更新（v1.1.0，官网通道优先 + 一键安装 + 失败降级官网下载）
 - [x] M7 多开引擎抽象 + 全部重建事务化（v1.2.0）
 - [x] M8 远程兼容清单：微信兼容性远程降级，无需发版即时生效（v1.3.0）
+- [x] M9 后端身份边界：应用路径、副本与进程归属校验（v1.3.1）
 
 ## 📝 更新日志
 
 完整版本历史见 **[CHANGELOG.md](CHANGELOG.md)**，各版本安装包见 **[Releases](https://github.com/xiaoRui278/vx-m-open/releases)**。
 
-> **最新版 [v1.3.0](https://github.com/xiaoRui278/vx-m-open/releases/tag/v1.3.0)（2026-11-23）** —— 新增远程兼容清单：微信机制出问题时自动降级提示，无需等待发版；离线/断网完全不受影响。
+> **最新版 [v1.3.1](https://github.com/xiaoRui278/vx-m-open/releases/tag/v1.3.1)（2026-11-30）** —— 强化后端应用路径与进程身份校验，提升实例管理操作的安全性与可靠性。
 
 ## 边界声明
 
