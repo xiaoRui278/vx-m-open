@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, Signal, System, UpdateKind};
 
 use super::engine::EnginePlatform;
@@ -453,9 +454,241 @@ fn codesign_adhoc(app: &Path) -> PlatformResult<()> {
     }
 }
 
-fn cleanup_dir(app: &Path) {
+// ---------- 副本所有权标记 / 事务 journal ----------
+
+const OWNER_MARKER_PATH: &str = "Contents/vxmo-owner.json";
+const OWNER_MARKER_ID: &str = "vx-m-open";
+const JOURNAL_VERSION: u32 = 1;
+
+/// 副本管理操作串行化：创建（含编号分配）、改名、删除、重建互斥执行
+static MAC_OP_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_ops() -> MutexGuard<'static, ()> {
+    MAC_OP_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn marker_path(app: &Path) -> PathBuf {
+    app.join(OWNER_MARKER_PATH)
+}
+
+/// 所有权标记在签名前写入，随重签名封装进副本；无标记的目录一律不自动删除
+fn write_owner_marker(app: &Path, bundle_id: &str) -> PlatformResult<()> {
+    let marker = serde_json::json!({
+        "createdBy": OWNER_MARKER_ID,
+        "bundleId": bundle_id,
+    });
+    write_json_synced(&marker_path(app), &marker)
+}
+
+fn has_owner_marker(app: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(marker_path(app)) else {
+        return false;
+    };
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("createdBy")
+                .and_then(|v| v.as_str())
+                .map(|v| v == OWNER_MARKER_ID)
+        })
+        .unwrap_or(false)
+}
+
+/// 只清理带所有权标记的目录；返回是否执行了删除
+fn cleanup_owned_dir(app: &Path) -> bool {
+    if app.exists() && has_owner_marker(app) {
+        let _ = std::fs::remove_dir_all(app);
+        true
+    } else {
+        false
+    }
+}
+
+/// 仅用于本次操作刚创建的临时路径（生成失败的中途残留，尚未写入标记）
+fn remove_fresh_dir(app: &Path) {
     if app.exists() {
         let _ = std::fs::remove_dir_all(app);
+    }
+}
+
+fn write_json_synced(path: &Path, value: &serde_json::Value) -> PlatformResult<()> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    write_bytes_synced(path, &bytes)
+}
+
+fn write_bytes_synced(path: &Path, bytes: &[u8]) -> PlatformResult<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let mut handle = std::fs::File::create(path).map_err(|e| format!("写入失败：{e}"))?;
+    handle
+        .write_all(bytes)
+        .map_err(|e| format!("写入失败：{e}"))?;
+    handle.sync_all().map_err(|e| format!("同步失败：{e}"))?;
+    Ok(())
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+struct OperationJournal {
+    schema_version: u32,
+    /// rename / rebuild
+    action: String,
+    app: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tmp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    old: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plist_backup: Option<String>,
+}
+
+impl OperationJournal {
+    fn new(action: &str, app: &Path) -> Self {
+        Self {
+            schema_version: JOURNAL_VERSION,
+            action: action.to_string(),
+            app: app.to_string_lossy().into_owned(),
+            dest: None,
+            tmp: None,
+            old: None,
+            plist_backup: None,
+        }
+    }
+
+    fn app_path(&self) -> PathBuf {
+        PathBuf::from(&self.app)
+    }
+}
+
+fn journal_path(app: &Path) -> PlatformResult<PathBuf> {
+    let parent = app.parent().ok_or_else(|| "应用路径异常".to_string())?;
+    let stem = app
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "应用路径异常".to_string())?;
+    Ok(parent.join(format!(".vxmo-journal-{stem}.json")))
+}
+
+fn save_journal(path: &Path, journal: &OperationJournal) -> PlatformResult<()> {
+    let value = serde_json::to_value(journal).map_err(|e| e.to_string())?;
+    write_json_synced(path, &value)
+}
+
+fn remove_journal(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
+fn plist_path(app: &Path) -> PathBuf {
+    app.join("Contents/Info.plist")
+}
+
+/// 启动恢复：处理中断的改名/重建，恢复旧副本后再清理带标记的临时目录。
+pub fn recover_pending_operations() {
+    let profile = crate::profiles::builtin();
+    let Some(platform) = profile.macos.as_ref() else {
+        return;
+    };
+    let _guard = lock_ops();
+    for dir in search_dirs(&platform.detect.search_dirs) {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(".vxmo-journal-") && name.ends_with(".json") {
+                recover_journal(&entry.path());
+            }
+        }
+    }
+}
+
+fn recover_journal(path: &Path) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(journal) = serde_json::from_str::<OperationJournal>(&text) else {
+        eprintln!("忽略无法解析的重建 journal：{}", path.display());
+        return;
+    };
+    if journal.schema_version > JOURNAL_VERSION {
+        eprintln!("忽略版本过新的重建 journal：{}", path.display());
+        return;
+    }
+    let app = journal.app_path();
+    match journal.action.as_str() {
+        "rename" => recover_rename(&journal, &app),
+        "rebuild" => recover_rebuild(&journal, &app),
+        other => eprintln!("未知 journal 动作 {other}：{}", path.display()),
+    }
+    if let Some(backup) = journal.plist_backup.as_deref() {
+        let _ = std::fs::remove_file(backup);
+    }
+    remove_journal(path);
+}
+
+fn recover_rename(journal: &OperationJournal, app: &Path) {
+    let dest = journal.dest.as_deref().map(PathBuf::from);
+    if !app.exists() {
+        if let Some(dest) = dest {
+            if dest.exists() {
+                if let Err(e) = std::fs::rename(&dest, app) {
+                    eprintln!(
+                        "恢复改名失败（{} → {}）：{e}",
+                        dest.display(),
+                        app.display()
+                    );
+                    return;
+                }
+                eprintln!("已恢复中断的改名：{}", app.display());
+            }
+        }
+    }
+    if let Some(backup) = journal.plist_backup.as_deref() {
+        if app.exists() {
+            if let Ok(bytes) = std::fs::read(backup) {
+                let _ = write_bytes_synced(&plist_path(app), &bytes);
+            }
+        }
+    }
+}
+
+fn recover_rebuild(journal: &OperationJournal, app: &Path) {
+    let tmp = journal.tmp.as_deref().map(PathBuf::from);
+    let old = journal.old.as_deref().map(PathBuf::from);
+    if !app.exists() {
+        if let Some(old) = old.as_ref() {
+            if old.exists() {
+                if let Err(e) = std::fs::rename(old, app) {
+                    eprintln!("恢复重建旧副本失败：{e}");
+                    return;
+                }
+                eprintln!("已恢复中断的重建：{}", app.display());
+            }
+        }
+    }
+    if let Some(tmp) = tmp {
+        cleanup_owned_dir(&tmp);
+    }
+    if let Some(old) = old {
+        if old.exists() {
+            if !app.exists() {
+                eprintln!(
+                    "重建恢复失败，旧副本保留于 {}，请手动移回原位",
+                    old.display()
+                );
+                return;
+            }
+            if !cleanup_owned_dir(&old) {
+                eprintln!("旧副本缺少所有权标记，未自动删除：{}", old.display());
+            }
+        }
     }
 }
 
@@ -559,6 +792,7 @@ pub fn generate_with_progress(
     on_step: &dyn Fn(u32),
     p: &MacOsPlatform,
 ) -> PlatformResult<()> {
+    let _guard = lock_ops();
     let main = detect(&p.detect)?;
     let Some(src) = main.path else {
         return Err("未检测到微信主程序，无法创建副本".into());
@@ -590,7 +824,8 @@ pub fn generate_with_progress(
         match generate_one(&src, &dest, &name, &bundle_id, on_step, &p.multi_instance) {
             Ok(()) => return Ok(()),
             Err(e) => {
-                cleanup_dir(&dest);
+                // 本次调用刚创建的目标路径，失败残留可安全清理
+                remove_fresh_dir(&dest);
                 last_err = e;
             }
         }
@@ -609,6 +844,8 @@ fn generate_one(
     copy_app(src, dest, &mi.copy)?;
     on_step(1);
     rewrite_plist(dest, Some(name), Some(bundle_id), mi)?;
+    // 所有权标记必须在签名之前写入，随重签名封印进副本
+    write_owner_marker(dest, bundle_id)?;
     on_step(2);
     sign_app(dest, mi.sign)?;
     on_step(3);
@@ -616,27 +853,77 @@ fn generate_one(
 }
 
 /// 重命名副本：Bundle ID 不变（数据容器与账号数据不受影响），
-/// 仅改显示名 + 目录名 + 重签名
+/// 仅改显示名 + 目录名 + 重签名。
+///
+/// 事务化：所有校验与目标冲突检查在任何修改之前完成；写 journal 与
+/// Info.plist 备份后才落盘变更，任一步失败按逆序回滚。
 pub fn rename(path: &str, new_name: &str, p: &MacOsPlatform) -> PlatformResult<()> {
+    let _guard = lock_ops();
     let (app, _) = ensure_copy(Path::new(path), &p.detect)?;
     let name = sanitize_name(new_name, &main_app_stems(&p.detect))?;
     if is_running(&app, &p.detect) {
         return Err("副本正在运行，请先关闭再改名".into());
     }
 
-    rewrite_plist(&app, Some(&name), None, &p.multi_instance)?;
     let parent = app.parent().ok_or_else(|| "路径异常".to_string())?;
     let dest = parent.join(format!("{name}.app"));
+    // 预检前移：目标冲突必须在任何修改之前发现
     if dest.exists() {
         return Err(format!("已存在同名应用：{}", dest.display()));
     }
-    std::fs::rename(&app, &dest).map_err(|e| format!("目录重命名失败：{e}"))?;
-    sign_app(&dest, p.multi_instance.sign)
+
+    let original_plist =
+        std::fs::read(plist_path(&app)).map_err(|e| format!("读取 Info.plist 失败：{e}"))?;
+    let journal_file = journal_path(&app)?;
+    let backup = journal_file.with_extension("plist.bak");
+    write_bytes_synced(&backup, &original_plist)?;
+
+    let mut journal = OperationJournal::new("rename", &app);
+    journal.dest = Some(dest.to_string_lossy().into_owned());
+    journal.plist_backup = Some(backup.to_string_lossy().into_owned());
+    save_journal(&journal_file, &journal)?;
+
+    let outcome = (|| -> PlatformResult<()> {
+        rewrite_plist(&app, Some(&name), None, &p.multi_instance)?;
+        std::fs::rename(&app, &dest).map_err(|e| format!("目录重命名失败：{e}"))?;
+        sign_app(&dest, p.multi_instance.sign)?;
+        Ok(())
+    })();
+
+    if let Err(e) = outcome {
+        // 逆序回滚：目录名 → Info.plist 原始字节
+        let mut rollback_errors = Vec::new();
+        if dest.exists() && !app.exists() {
+            if let Err(re) = std::fs::rename(&dest, &app) {
+                rollback_errors.push(format!("恢复目录失败：{re}"));
+            }
+        }
+        if app.exists() {
+            if let Err(re) = write_bytes_synced(&plist_path(&app), &original_plist) {
+                rollback_errors.push(format!("恢复 Info.plist 失败：{re}"));
+            }
+        }
+        if rollback_errors.is_empty() {
+            remove_journal(&journal_file);
+            let _ = std::fs::remove_file(&backup);
+            return Err(format!("改名失败：{e}（已回滚，原副本未受影响）"));
+        }
+        // 回滚未完成：保留 journal 与 plist 备份，下次启动恢复
+        return Err(format!(
+            "改名失败：{e}（回滚异常：{}，下次启动将尝试恢复）",
+            rollback_errors.join("；")
+        ));
+    }
+
+    remove_journal(&journal_file);
+    let _ = std::fs::remove_file(&backup);
+    Ok(())
 }
 
 /// 删除副本：按 profile 删除策略执行（macOS 优先废纸篓），账号数据保留在独立容器中
 pub fn delete(path: &str, p: &MacOsPlatform) -> PlatformResult<()> {
     use crate::profiles::schema::DeleteStrategy;
+    let _guard = lock_ops();
     let (app, _) = ensure_copy(Path::new(path), &p.detect)?;
     if is_running(&app, &p.detect) {
         return Err("副本正在运行，请先关闭再删除".into());
@@ -658,9 +945,10 @@ pub fn delete(path: &str, p: &MacOsPlatform) -> PlatformResult<()> {
 /// 事务化流程：先在临时目录完成「复制 → 改 Info.plist → 重签名」全部
 /// 失败率高的步骤（期间旧副本原地不动，任何失败都完整可用），再通过
 /// 两次同卷 rename 原子换位，最后旧副本才进废纸篓。
-/// 极小窗口说明：第 3-4 步之间进程被杀会留下 `{name}.app.vxmo-old`（新
-/// 副本未就位），下次重建同名副本时会自动清理；不为此引入恢复扫描。
+/// journal 在换位前落盘；崩溃后启动扫描会把 `.vxmo-old` 恢复回原位，
+/// 不再依赖「下次重建自动清理」。
 pub fn rebuild(path: &str, p: &MacOsPlatform) -> PlatformResult<()> {
+    let _guard = lock_ops();
     let (app, bundle_id) = ensure_copy(Path::new(path), &p.detect)?;
     if is_running(&app, &p.detect) {
         return Err("副本正在运行，请先关闭再重建".into());
@@ -680,14 +968,29 @@ pub fn rebuild(path: &str, p: &MacOsPlatform) -> PlatformResult<()> {
     let tmp = parent.join(format!("{name}.app.vxmo-tmp"));
     let old = parent.join(format!("{name}.app.vxmo-old"));
 
-    // 清理上次中断残留的临时目录（正常路径下不存在）
-    cleanup_dir(&tmp);
-    cleanup_dir(&old);
+    // 先恢复上次中断的事务（若有），再做本次重建
+    let journal_file = journal_path(&app)?;
+    if journal_file.exists() {
+        recover_journal(&journal_file);
+    }
+    if !app.exists() {
+        return Err("未找到待重建副本，残留也无法恢复，请重新创建副本".into());
+    }
+
+    // 只清理带所有权标记的残留，无标记目录一律保留
+    cleanup_owned_dir(&tmp);
+    cleanup_owned_dir(&old);
+
+    let mut journal = OperationJournal::new("rebuild", &app);
+    journal.tmp = Some(tmp.to_string_lossy().into_owned());
+    journal.old = Some(old.to_string_lossy().into_owned());
+    save_journal(&journal_file, &journal)?;
 
     // 1+2. 复制到临时目录并改造（Bundle ID 与显示名不变 + 重签名），
     //      失败时旧副本未受任何影响
     if let Err(e) = generate_one(&src, &tmp, &name, &bundle_id, &|_| {}, &p.multi_instance) {
-        cleanup_dir(&tmp);
+        remove_fresh_dir(&tmp);
+        remove_journal(&journal_file);
         return Err(format!("重建失败：{e}（旧副本未受影响）"));
     }
 
@@ -695,31 +998,44 @@ pub fn rebuild(path: &str, p: &MacOsPlatform) -> PlatformResult<()> {
     match swap_dirs(&app, &tmp, &old, &dest) {
         SwapOutcome::Done => {}
         SwapOutcome::Failed(e) => {
-            cleanup_dir(&tmp);
+            remove_fresh_dir(&tmp);
+            remove_journal(&journal_file);
             return Err(format!("重建失败：目录替换未完成（{e}）（旧副本未受影响）"));
         }
         SwapOutcome::RolledBack(e) => {
-            cleanup_dir(&tmp);
+            remove_fresh_dir(&tmp);
+            remove_journal(&journal_file);
             return Err(format!(
                 "重建失败：目录替换未完成（{e}）（旧副本已恢复原位，未受影响）"
             ));
         }
         SwapOutcome::RollbackFailed(e, re) => {
-            cleanup_dir(&tmp);
+            remove_fresh_dir(&tmp);
+            // 保留 journal：下次启动会把 old 恢复回 app
             return Err(format!(
-                "重建失败：目录替换未完成（{e}）（旧副本回滚失败：{re}，保留在 {}，可手动移回原位）",
+                "重建失败：目录替换未完成（{e}）（旧副本回滚失败：{re}，保留在 {}，下次启动将尝试恢复）",
                 old.display()
             ));
         }
     }
 
-    // 5. 换位完成，旧副本最后进废纸篓；清理失败不影响新副本可用
-    if let Err(e) = trash::delete(&old) {
-        if let Err(re) = std::fs::remove_dir_all(&old) {
+    remove_journal(&journal_file);
+
+    // 5. 换位完成，旧副本最后进废纸篓；只处理带所有权标记的旧副本
+    if old.exists() {
+        if !has_owner_marker(&old) {
             return Err(format!(
-                "重建成功，但旧副本清理失败（废纸篓：{e}；直删：{re}），残留于 {}",
+                "重建成功，但旧副本缺少所有权标记，未自动删除，保留于 {}",
                 old.display()
             ));
+        }
+        if let Err(e) = trash::delete(&old) {
+            if let Err(re) = std::fs::remove_dir_all(&old) {
+                return Err(format!(
+                    "重建成功，但旧副本清理失败（废纸篓：{e}；直删：{re}），残留于 {}",
+                    old.display()
+                ));
+            }
         }
     }
     Ok(())
@@ -1037,5 +1353,84 @@ mod tests {
         }
         assert!(app.exists(), "旧副本应已回滚原位");
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// 所有权标记：无标记目录绝不自动删除
+    #[test]
+    fn cleanup_owned_dir_requires_marker() {
+        let temp = TempDir::new("owner-marker");
+        let marked = write_app(&temp.0, "Marked.app", "com.tencent.xinWeChat2");
+        write_owner_marker(&marked, "com.tencent.xinWeChat2").unwrap();
+        assert!(cleanup_owned_dir(&marked));
+        assert!(!marked.exists());
+
+        let unmarked = write_app(&temp.0, "Unmarked.app", "com.tencent.xinWeChat3");
+        assert!(!cleanup_owned_dir(&unmarked));
+        assert!(unmarked.exists(), "无标记目录必须保留");
+    }
+
+    /// 改名预检：目标已存在时 plist 不被修改，也不留下 journal
+    #[test]
+    fn rename_preflight_failure_leaves_plist_untouched() {
+        let temp = TempDir::new("rename-preflight");
+        let platform = test_platform(&temp.0);
+        let app = write_app(&temp.0, "Work.app", "com.tencent.xinWeChat2");
+        write_app(&temp.0, "Taken.app", "com.tencent.xinWeChat3");
+        let plist = app.join("Contents/Info.plist");
+        let before = std::fs::read(&plist).unwrap();
+
+        let err = rename(&app.to_string_lossy(), "Taken", &platform).unwrap_err();
+        assert!(err.contains("已存在同名应用"), "{err}");
+        assert_eq!(std::fs::read(&plist).unwrap(), before);
+        assert!(app.exists());
+        assert!(!journal_path(&app).unwrap().exists());
+    }
+
+    /// 重建中断恢复：app 已移走、old 存在 → 启动恢复把 old 移回原位
+    #[test]
+    fn recovery_restores_old_copy_after_interrupted_swap() {
+        let temp = TempDir::new("recover-rebuild");
+        let app = write_app(&temp.0, "Work.app", "com.tencent.xinWeChat2");
+        write_owner_marker(&app, "com.tencent.xinWeChat2").unwrap();
+        let old = temp.0.join("Work.app.vxmo-old");
+        std::fs::rename(&app, &old).unwrap();
+
+        let journal_file = journal_path(&app).unwrap();
+        let mut journal = OperationJournal::new("rebuild", &app);
+        journal.old = Some(old.to_string_lossy().into_owned());
+        save_journal(&journal_file, &journal).unwrap();
+
+        recover_journal(&journal_file);
+        assert!(app.exists(), "旧副本应恢复到原路径");
+        assert!(!old.exists());
+        assert!(!journal_file.exists());
+    }
+
+    /// 改名中断恢复：dest 存在、app 缺失 → 目录移回并按备份还原 plist
+    #[test]
+    fn recovery_rolls_back_interrupted_rename() {
+        let temp = TempDir::new("recover-rename");
+        let app = write_app(&temp.0, "Work.app", "com.tencent.xinWeChat2");
+        let original = std::fs::read(app.join("Contents/Info.plist")).unwrap();
+        let dest = temp.0.join("NewName.app");
+        std::fs::rename(&app, &dest).unwrap();
+        std::fs::write(dest.join("Contents/Info.plist"), b"modified").unwrap();
+
+        let journal_file = journal_path(&app).unwrap();
+        let backup = journal_file.with_extension("plist.bak");
+        write_bytes_synced(&backup, &original).unwrap();
+        let mut journal = OperationJournal::new("rename", &app);
+        journal.dest = Some(dest.to_string_lossy().into_owned());
+        journal.plist_backup = Some(backup.to_string_lossy().into_owned());
+        save_journal(&journal_file, &journal).unwrap();
+
+        recover_journal(&journal_file);
+        assert!(app.exists());
+        assert!(!dest.exists());
+        assert_eq!(
+            std::fs::read(app.join("Contents/Info.plist")).unwrap(),
+            original
+        );
+        assert!(!journal_file.exists());
     }
 }

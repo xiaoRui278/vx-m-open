@@ -8,6 +8,9 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "typecheck": "vue-tsc --noEmit",
+    "lint": "eslint .",
+    "version:check": "node scripts/check-version.mjs",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -20,7 +23,12 @@
   "devDependencies": {
     "@tauri-apps/cli": "^2",
     "@vitejs/plugin-vue": "^6",
+    "eslint": "^9",
+    "eslint-plugin-vue": "^10",
     "typescript": "^5.9",
-    "vite": "^7"
+    "typescript-eslint": "^8",
+    "vite": "^7",
+    "vue-eslint-parser": "^10",
+    "vue-tsc": "^2.2"
   }
 }

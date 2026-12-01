@@ -108,39 +108,110 @@ pub async fn rebuild_all(app: AppHandle) -> Result<u32, String> {
     .await
 }
 
+/// 外部链接白名单（精确匹配主机名）：官网与项目主页
+const ALLOWED_URL_HOSTS: &[&str] = &["github.com", "vxmo.cting.vip"];
+
+/// 严格解析并校验外部链接，返回规范化后的 URL 字符串
+fn validate_external_url(raw: &str) -> Result<String, String> {
+    let parsed = url::Url::parse(raw).map_err(|_| "URL 格式无效".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("仅允许打开 https 链接".into());
+    }
+    if parsed.username() != "" || parsed.password().is_some() {
+        return Err("URL 不允许包含用户信息".into());
+    }
+    let host = parsed.host_str().ok_or("URL 缺少主机名")?;
+    if !ALLOWED_URL_HOSTS.contains(&host) {
+        return Err(format!("不允许打开该主机：{host}"));
+    }
+    Ok(parsed.to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn open_external_url(url: &str) -> Result<(), String> {
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg(url)
+        .status()
+        .map_err(|e| format!("打开链接失败：{e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("打开链接失败".into())
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn open_external_url(url: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    // ShellExecuteW 不经过 shell 解析，URL 中的元字符不会被当作命令执行
+    let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let file: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+    let ret = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if ret as isize > 32 {
+        Ok(())
+    } else {
+        Err("打开链接失败".into())
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn open_external_url(url: &str) -> Result<(), String> {
+    let status = std::process::Command::new("xdg-open")
+        .arg(url)
+        .status()
+        .map_err(|e| format!("打开链接失败：{e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("打开链接失败".into())
+    }
+}
+
 /// 用系统默认浏览器打开外部链接（关于页 GitHub 地址 / 更新下载页）
 #[tauri::command]
 pub async fn open_url(url: String) -> Result<(), String> {
-    if !url.starts_with("https://") {
-        return Err("仅允许打开 https 链接".into());
-    }
     run_blocking(move || {
-        #[cfg(target_os = "macos")]
-        let mut cmd = {
-            let mut c = std::process::Command::new("/usr/bin/open");
-            c.arg(&url);
-            c
-        };
-        #[cfg(target_os = "windows")]
-        let mut cmd = {
-            let mut c = std::process::Command::new("cmd");
-            c.args(["/C", "start", "", &url]);
-            c
-        };
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let mut cmd = {
-            let mut c = std::process::Command::new("xdg-open");
-            c.arg(&url);
-            c
-        };
-        let status = cmd.status().map_err(|e| format!("打开链接失败：{e}"))?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err("打开链接失败".into())
-        }
+        let target = validate_external_url(&url)?;
+        open_external_url(&target)
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_external_url;
+
+    #[test]
+    fn accepts_whitelisted_https_urls() {
+        assert!(validate_external_url("https://github.com/xiaoRui278/vx-m-open").is_ok());
+        assert!(validate_external_url("https://vxmo.cting.vip/").is_ok());
+    }
+
+    #[test]
+    fn rejects_non_https_and_untrusted_hosts() {
+        assert!(validate_external_url("http://github.com/xiaoRui278/vx-m-open").is_err());
+        assert!(validate_external_url("https://example.com/").is_err());
+        assert!(validate_external_url("https://github.com.evil.com/").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn rejects_userinfo_and_malformed_urls() {
+        assert!(validate_external_url("https://user@github.com/xiaoRui278/vx-m-open").is_err());
+        assert!(validate_external_url("not a url").is_err());
+    }
 }
 
 #[tauri::command]

@@ -650,7 +650,7 @@ pub fn launch(path: &str, w: &WindowsDetect, mutex_marks: &[String]) -> Platform
     // 微信可能在启动器模式下由首进程拉起真正的主进程后自行退出，
     // 因此按「完整 exe 路径 + 新出现 pid」监测全部微信进程，而不是只盯启动 pid。
     let started = Instant::now();
-    let deadline = started + Duration::from_secs(12);
+    let deadline = started + Duration::from_secs(15);
     let mut last_names: Vec<String> = Vec::new();
     let mut last_err: Option<String> = None;
     while Instant::now() < deadline {
@@ -688,31 +688,58 @@ pub fn launch(path: &str, w: &WindowsDetect, mutex_marks: &[String]) -> Platform
                 }
             }
         }
-        // 超过 4 秒仍无任何目标互斥体被关闭、但微信进程存活——该版本微信
-        // 很可能不使用命名互斥体做单实例限制，直接判定启动成功
-        if started.elapsed() > Duration::from_secs(4) && !ordered.is_empty() {
+        // 超过 4 秒仍无任何目标互斥体被关闭：若目标进程已出现可见窗口，
+        // 说明该版本微信不使用命名互斥体做单实例限制，可判定启动成功；
+        // 仅凭「进程存活」不再算成功。互斥体查询错误始终上报，不被窗口掩盖。
+        if started.elapsed() > Duration::from_secs(4)
+            && !ordered.is_empty()
+            && last_err.is_none()
+            && ordered.iter().any(|p| has_visible_window(*p))
+        {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    // 超时判定：任意新微信进程或启动进程仍存活即视为启动成功（互斥体可能
-    // 已改名或该版本无需解除；多开冲突会在用户实际第二次启动时才暴露）
+    // 超时判定：只认「互斥体已解除」或「目标进程出现可见窗口」。
+    // 进程仍存活但两种就绪信号都没有 → 不能返回成功。
     let alive_now = snapshot_wechat_pids(path);
-    let any_alive = alive_now.iter().any(|p| !before.contains(p) || *p == pid);
-    if any_alive {
+    let candidates: Vec<u32> = alive_now
+        .iter()
+        .copied()
+        .filter(|p| !before.contains(p) || *p == pid)
+        .collect();
+    if last_err.is_none() && candidates.iter().any(|p| has_visible_window(*p)) {
         return Ok(());
     }
-    match last_err {
-        Some(e) => Err(format!("启动失败：进程已退出（{e}）")),
-        None => {
-            let found = if last_names.is_empty() {
-                "未在进程中发现任何互斥体".to_string()
-            } else {
-                format!("进程互斥体：{}", last_names.join(" | "))
-            };
-            Err(format!("启动超时：未能解除微信单实例限制（{found}）"))
-        }
+    let any_alive = !candidates.is_empty();
+    if !any_alive {
+        return match last_err {
+            Some(e) => Err(format!("启动失败：进程已退出（{e}）")),
+            None => Err("启动失败：微信进程已退出".into()),
+        };
     }
+    let found = if last_names.is_empty() {
+        "未在进程中发现任何互斥体".to_string()
+    } else {
+        format!("进程互斥体：{}", last_names.join(" | "))
+    };
+    match last_err {
+        Some(e) => Err(format!("启动失败：未确认微信启动就绪（{e}；{found}）")),
+        None => Err(format!(
+            "启动超时：15 秒内未检测到可见窗口或单实例互斥体解除（{found}）"
+        )),
+    }
+}
+
+/// 目标进程是否存在可见顶层窗口
+fn has_visible_window(pid: u32) -> bool {
+    let mut wins: Vec<HANDLE> = Vec::new();
+    unsafe { EnumWindows(Some(enum_proc), &mut wins as *mut _ as isize) };
+    wins.into_iter().any(|hwnd| {
+        let mut wpid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut wpid) };
+        wpid == pid && unsafe { IsWindowVisible(hwnd) } != 0
+    })
 }
 
 unsafe extern "system" fn enum_proc(hwnd: HANDLE, lparam: isize) -> i32 {
