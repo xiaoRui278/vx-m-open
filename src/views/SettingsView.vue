@@ -119,7 +119,8 @@ const versionText = computed(() => {
               <span v-if="updating" class="spinner" style="display: inline-block; vertical-align: -2px"></span>
               {{ t("updateInstallNow") }}
             </button>
-            <button class="btn sm" style="margin-left: 8px" @click="openSite">{{ t("updateDownload") }}</button>
+            <!-- 「前往下载」仅在一键更新不可用/已失败时作为兜底，与顶部横幅一致 -->
+            <button v-else class="btn sm" style="margin-left: 8px" @click="openSite">{{ t("updateDownload") }}</button>
           </template>
           <template v-else-if="checkResult === 'ok'"><span style="margin-left: 8px">{{ t("upToDate") }}</span></template>
           <template v-else-if="checkResult === 'fail'"><span style="margin-left: 8px">{{ t("checkFailed") }}</span></template>
