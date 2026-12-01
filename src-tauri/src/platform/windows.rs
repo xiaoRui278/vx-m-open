@@ -233,6 +233,11 @@ fn exe_version_cached(exe: &str) -> Option<String> {
 }
 
 fn build_info(exe: PathBuf, version: String) -> WeChatInfo {
+    // 统一为规范路径：注册表值可能含重复分隔符，直接展示会导致前端路径
+    // 与进程 exe 路径不一致。canonicalize 失败时保留原路径。
+    let exe = std::fs::canonicalize(&exe)
+        .map(|p| PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\").to_string()))
+        .unwrap_or(exe);
     // 目录名版本缺失时兜底读 exe 文件元数据（微信 exe 一定带 ProductVersion）
     let version = match version {
         v if !v.is_empty() => Some(v),
@@ -526,10 +531,25 @@ fn close_wechat_mutex_inner(
 
 /// 规范化 Windows 路径，消除盘符大小写、斜杠与 `\\?\` 前缀差异。
 fn normalized_path(path: &Path) -> String {
-    path.to_string_lossy()
-        .trim_start_matches(r"\\?\")
-        .replace('/', r"\")
-        .to_ascii_lowercase()
+    let raw = path.to_string_lossy();
+    let raw = raw.trim_start_matches(r"\\?\");
+    // 注册表安装路径可能带重复分隔符（D:\\Weixin\\Weixin.exe），
+    // 进程 exe 路径通常只有单分隔符；比较前统一折叠，避免同名进程被漏判。
+    let mut collapsed = String::with_capacity(raw.len());
+    let mut prev_sep = false;
+    for ch in raw.chars() {
+        let ch = if ch == '/' { '\\' } else { ch };
+        if ch == '\\' {
+            if !prev_sep {
+                collapsed.push(ch);
+            }
+            prev_sep = true;
+        } else {
+            collapsed.push(ch);
+            prev_sep = false;
+        }
+    }
+    collapsed.to_ascii_lowercase()
 }
 
 fn managed_executable(path: &str, w: &WindowsDetect) -> PlatformResult<()> {
@@ -1032,6 +1052,14 @@ mod tests {
         assert_ne!(
             normalized_path(Path::new(r"C:\Program Files\WeChat\WeChat.exe")),
             normalized_path(Path::new(r"C:\Temp\WeChat.exe"))
+        );
+    }
+
+    #[test]
+    fn normalized_path_collapses_duplicate_separators() {
+        assert_eq!(
+            normalized_path(Path::new(r"D:\\Weixin\\Weixin.exe")),
+            normalized_path(Path::new(r"D:\Weixin\Weixin.exe"))
         );
     }
 }
