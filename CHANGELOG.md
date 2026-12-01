@@ -8,6 +8,28 @@
 
 ## [未发布 / Unreleased]
 
+### Security
+- 外部链接打开改为严格 URL 解析 + 主机白名单（官网与项目主页），Windows 改用 `ShellExecuteW`，移除 `cmd /C start` 的 shell 解析路径
+- 配置解析失败时隔离损坏文件为 `aliases.json.corrupt-<时间戳>` 并返回可读错误，不再静默用默认值覆盖
+
+### Added
+- 配置 Schema v2：`schemaVersion` + `profiles.wechat` 分区，旧版平铺配置自动迁移；读改写进程内互斥、唯一临时文件、fsync 后原子替换
+- macOS 副本所有权标记（`Contents/vxmo-owner.json`），无标记目录不再被自动删除
+- macOS 改名事务化：预检前移，journal + Info.plist 备份，失败逆序回滚
+- macOS 重建 journal 与启动恢复：中断后 `.vxmo-old` 自动恢复原位；创建 / 改名 / 删除 / 重建串行化
+- 新增 `docs/SUPPORT_MATRIX.md` 支持矩阵与 `docs/QA_CHECKLIST.md` 真机走查清单
+
+### Changed
+- Windows 启动成功判定收紧：仅「互斥体已解除」或「15 秒内出现可见窗口」算成功，进程存活不再单独算成功；互斥体查询错误不再被掩盖
+
+### CI
+- 新增 PR/main CI：Rust fmt、clippy、单测（macOS + Windows）+ 前端 typecheck、lint、构建
+- 新增 `scripts/check-version.mjs`：校验 tag 与四处版本号一致
+- 发布改为草稿→统一公开：双平台产物齐全才发布正式 Release
+
+### Docs
+- 删除 README 中绕过微信 4 账号限制的建议，补充 Windows 未签名安装提示与零遥测说明
+
 ---
 
 ## [1.3.1] - 2026-11-30

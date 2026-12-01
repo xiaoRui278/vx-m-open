@@ -34,6 +34,9 @@ pub fn run() {
                     let _ = win.set_decorations(false);
                 }
             }
+            // macOS：恢复上次中断的改名/重建事务（journal 扫描）
+            #[cfg(target_os = "macos")]
+            platform::macos::recover_pending_operations();
             Ok(())
         })
         .run(tauri::generate_context!())
