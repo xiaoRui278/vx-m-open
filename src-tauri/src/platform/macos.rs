@@ -1270,13 +1270,38 @@ mod tests {
 
     #[test]
     fn process_identity_rejects_mismatched_start_time() {
-        let err = super::super::provider::activate(
-            "/Applications/WeChat.app",
-            Some(std::process::id()),
-            Some(1),
-        )
-        .unwrap_err();
+        // 不依赖本机是否安装微信：在临时目录起一个受管进程，传入错误的启动时间
+        let temp = TempDir::new("identity-mismatch");
+        let platform = test_platform(&temp.0);
+        let app = std::fs::canonicalize(write_launchable_app(
+            &temp.0,
+            "Work.app",
+            "com.tencent.xinWeChat2",
+        ))
+        .unwrap();
+        let mut child = Command::new(app.join("Contents/MacOS/Runner"))
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let targets = launch_targets(&platform, None, "").unwrap();
+            if targets.iter().any(|t| t.running && t.pid == Some(pid)) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "测试进程应被识别为受管实例"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        let err = activate(&app.to_string_lossy(), Some(pid), Some(1), &platform).unwrap_err();
         assert!(err.contains("进程身份"), "{err}");
+
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     #[test]
