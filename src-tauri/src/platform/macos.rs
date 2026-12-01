@@ -157,6 +157,11 @@ pub fn launch_targets(
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            // 重建/创建中断残留目录不对用户展示，也不参与副本管理
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.contains(".vxmo-old") || name.contains(".vxmo-tmp") {
+                continue;
+            }
             let Ok(canonical) = std::fs::canonicalize(&path) else {
                 continue;
             };
@@ -708,6 +713,9 @@ fn ensure_copy(app: &Path, d: &MacOsDetect) -> PlatformResult<(PathBuf, String)>
         return Err("应用不在本工具管理的目录中".into());
     }
     if let Some(name) = app.file_name().and_then(|n| n.to_str()) {
+        if name.contains(".vxmo-old") || name.contains(".vxmo-tmp") {
+            return Err("这是重建过程的临时目录，不能作为副本操作".into());
+        }
         if d.app_names.iter().any(|n| n == name) {
             return Err("不能对主程序执行此操作".into());
         }
@@ -1029,14 +1037,10 @@ pub fn rebuild(path: &str, p: &MacOsPlatform) -> PlatformResult<()> {
 
     remove_journal(&journal_file);
 
-    // 5. 换位完成，旧副本最后进废纸篓；只处理带所有权标记的旧副本
+    // 5. 换位完成，旧副本最后进废纸篓。
+    //    old 是本次操作由已校验副本改名而来，来源可信，不依赖所有权标记；
+    //    v1.4 前创建的旧副本没有标记，也必须能正常清理。
     if old.exists() {
-        if !has_owner_marker(&old) {
-            return Err(format!(
-                "重建成功，但旧副本缺少所有权标记，未自动删除，保留于 {}",
-                old.display()
-            ));
-        }
         if let Err(e) = trash::delete(&old) {
             if let Err(re) = std::fs::remove_dir_all(&old) {
                 return Err(format!(
@@ -1522,5 +1526,18 @@ mod tests {
         assert!(!journal_path(&app).unwrap().exists());
         let backup = journal_path(&app).unwrap().with_extension("plist.bak");
         assert!(!backup.exists());
+    }
+
+    /// 重建/创建残留目录：不出现在列表，也不能被副本操作命中
+    #[test]
+    fn transient_dirs_are_not_listed_or_managed() {
+        let temp = TempDir::new("transient-dirs");
+        let platform = test_platform(&temp.0);
+        write_app(&temp.0, "Work.app", "com.tencent.xinWeChat2");
+        let transient = write_app(&temp.0, "Work.app.vxmo-old", "com.tencent.xinWeChat3");
+
+        let targets = launch_targets(&platform, None, "").unwrap();
+        assert_eq!(targets.len(), 1, "残留目录不应出现在实例列表");
+        assert!(ensure_copy(&transient, &platform.detect).is_err());
     }
 }
