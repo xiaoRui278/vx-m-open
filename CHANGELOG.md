@@ -17,7 +17,10 @@
 - macOS 副本所有权标记（`Contents/vxmo-owner.json`），无标记目录不再被自动删除
 - macOS 改名事务化：预检前移，journal + Info.plist 备份，失败逆序回滚
 - macOS 重建 journal 与启动恢复：中断后 `.vxmo-old` 自动恢复原位；创建 / 改名 / 删除 / 重建串行化
-- 新增 `docs/SUPPORT_MATRIX.md` 支持矩阵与 `docs/QA_CHECKLIST.md` 真机走查清单
+
+### Fixed
+- Windows 路径比较折叠重复分隔符（如 `D:\\Weixin\\Weixin.exe`），修复启动实例误报超时与运行实例不显示
+- 设置页「前往下载」仅在一键更新不可用或失败后显示，与顶部横幅一致
 
 ### Changed
 - Windows 启动成功判定收紧：仅「互斥体已解除」或「15 秒内出现可见窗口」算成功，进程存活不再单独算成功；互斥体查询错误不再被掩盖
