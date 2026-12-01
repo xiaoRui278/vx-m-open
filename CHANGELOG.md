@@ -6,7 +6,7 @@
 
 ---
 
-## [未发布 / Unreleased]
+## [1.4.0] - 2026-12-01
 
 ### Security
 - 外部链接打开改为严格 URL 解析 + 主机白名单（官网与项目主页），Windows 改用 `ShellExecuteW`，移除 `cmd /C start` 的 shell 解析路径

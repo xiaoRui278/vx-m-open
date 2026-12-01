@@ -188,12 +188,13 @@ src/                        # 前端（Vue 3 + TypeScript）
 - [x] M7 多开引擎抽象 + 全部重建事务化（v1.2.0）
 - [x] M8 远程兼容清单：微信兼容性远程降级，无需发版即时生效（v1.3.0）
 - [x] M9 后端身份边界：应用路径、副本与进程归属校验（v1.3.1）
+- [x] M10 可靠性与发布工程：配置 v2、重建可恢复、Windows 路径兼容与 CI 门禁（v1.4.0）
 
 ## 📝 更新日志
 
 完整版本历史见 **[CHANGELOG.md](CHANGELOG.md)**，各版本安装包见 **[Releases](https://github.com/xiaoRui278/vx-m-open/releases)**。
 
-> **最新版 [v1.3.1](https://github.com/xiaoRui278/vx-m-open/releases/tag/v1.3.1)（2026-11-30）** —— 强化后端应用路径与进程身份校验，提升实例管理操作的安全性与可靠性。
+> **最新版 [v1.4.0](https://github.com/xiaoRui278/vx-m-open/releases/tag/v1.4.0)（2026-12-01）** —— 配置自动迁移与原子写入、改名/重建失败可恢复、Windows 路径兼容修复，并新增 CI 质量门禁。
 
 ## 边界声明
 
