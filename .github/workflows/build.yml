@@ -137,4 +137,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           release_id="$(cat /tmp/release_id)"
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" -f draft=false
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" -f draft=false -f make_latest=true
