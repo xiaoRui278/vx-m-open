@@ -852,6 +852,14 @@ fn generate_one(
     Ok(())
 }
 
+/// 同卷目录改名；走查注入可模拟 rename 失败
+fn rename_app_dir(from: &Path, to: &Path) -> PlatformResult<()> {
+    if std::env::var("VXMO_WALKTHROUGH_FAIL_RENAME").is_ok() {
+        return Err("模拟目录重命名失败（走查注入）".into());
+    }
+    std::fs::rename(from, to).map_err(|e| format!("目录重命名失败：{e}"))
+}
+
 /// 重命名副本：Bundle ID 不变（数据容器与账号数据不受影响），
 /// 仅改显示名 + 目录名 + 重签名。
 ///
@@ -885,7 +893,7 @@ pub fn rename(path: &str, new_name: &str, p: &MacOsPlatform) -> PlatformResult<(
 
     let outcome = (|| -> PlatformResult<()> {
         rewrite_plist(&app, Some(&name), None, &p.multi_instance)?;
-        std::fs::rename(&app, &dest).map_err(|e| format!("目录重命名失败：{e}"))?;
+        rename_app_dir(&app, &dest)?;
         sign_app(&dest, p.multi_instance.sign)?;
         Ok(())
     })();
@@ -1432,5 +1440,62 @@ mod tests {
             original
         );
         assert!(!journal_file.exists());
+    }
+
+    /// 走查注入环境变量互斥与清理
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct EnvGuard(&'static str);
+
+    impl EnvGuard {
+        fn set(key: &'static str) -> Self {
+            std::env::set_var(key, "1");
+            Self(key)
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            std::env::remove_var(self.0);
+        }
+    }
+
+    /// 签名失败：目录恢复原位，Info.plist 字节不变，journal 清理干净
+    #[test]
+    fn rename_sign_failure_rolls_back_to_original() {
+        let _env = ENV_LOCK.lock().unwrap();
+        let _fail = EnvGuard::set("VXMO_WALKTHROUGH_FAIL_SIGN");
+        let temp = TempDir::new("rename-sign-fail");
+        let platform = test_platform(&temp.0);
+        let app = write_app(&temp.0, "Work.app", "com.tencent.xinWeChat2");
+        let plist = app.join("Contents/Info.plist");
+        let before = std::fs::read(&plist).unwrap();
+
+        let err = rename(&app.to_string_lossy(), "NewName", &platform).unwrap_err();
+        assert!(err.contains("改名失败"), "{err}");
+        assert!(app.exists(), "原目录必须恢复原位");
+        assert!(!temp.0.join("NewName.app").exists());
+        assert_eq!(std::fs::read(&plist).unwrap(), before);
+        assert!(!journal_path(&app).unwrap().exists());
+    }
+
+    /// rename 失败：Info.plist 按备份还原，目录未移动，journal 清理干净
+    #[test]
+    fn rename_dir_failure_rolls_back_to_original() {
+        let _env = ENV_LOCK.lock().unwrap();
+        let _fail = EnvGuard::set("VXMO_WALKTHROUGH_FAIL_RENAME");
+        let temp = TempDir::new("rename-dir-fail");
+        let platform = test_platform(&temp.0);
+        let app = write_app(&temp.0, "Work.app", "com.tencent.xinWeChat2");
+        let plist = app.join("Contents/Info.plist");
+        let before = std::fs::read(&plist).unwrap();
+
+        let err = rename(&app.to_string_lossy(), "NewName", &platform).unwrap_err();
+        assert!(err.contains("改名失败"), "{err}");
+        assert!(app.exists());
+        assert_eq!(std::fs::read(&plist).unwrap(), before);
+        assert!(!journal_path(&app).unwrap().exists());
+        let backup = journal_path(&app).unwrap().with_extension("plist.bak");
+        assert!(!backup.exists());
     }
 }

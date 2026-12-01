@@ -407,7 +407,7 @@ mod tests {
     fn concurrent_updates_keep_all_records() {
         let file = temp_config("concurrent");
         let mut handles = Vec::new();
-        for i in 0..40 {
+        for i in 0..50 {
             let file = file.clone();
             handles.push(std::thread::spawn(move || {
                 update_at(&file, &format!("备注-{i}"));
@@ -418,8 +418,8 @@ mod tests {
         }
         let config = read_config(&file).unwrap();
         let remarks = &config.wechat().unwrap().instance_remarks;
-        assert_eq!(remarks.len(), 40);
+        assert_eq!(remarks.len(), 50);
         let unique: std::collections::BTreeSet<_> = remarks.iter().map(|r| &r.remark).collect();
-        assert_eq!(unique.len(), 40, "records must not be overwritten");
+        assert_eq!(unique.len(), 50, "records must not be overwritten");
     }
 }
