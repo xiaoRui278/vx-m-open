@@ -137,4 +137,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           release_id="$(cat /tmp/release_id)"
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" -f draft=false -f make_latest=true
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" -f draft=false
+          # GitHub 在「草稿转正式」的同一 PATCH 里会忽略 make_latest（响应 200 但不落库），
+          # 必须转正式后再单独标记，否则 Latest 徽章停留在上一个版本（v1.4.1 实测踩坑）
+          sleep 2
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" -F make_latest=true
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name'
