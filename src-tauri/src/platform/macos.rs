@@ -146,6 +146,8 @@ pub fn launch_targets(
             outdated: false,
             instance_count: u32::from(is_running),
             profile_id: String::new(),
+            slot_id: None,
+            slot_number: None,
         });
     }
 
@@ -205,6 +207,8 @@ pub fn launch_targets(
                 outdated,
                 instance_count: u32::from(is_running),
                 profile_id: String::new(),
+                slot_id: None,
+                slot_number: None,
             });
         }
     }
@@ -240,14 +244,14 @@ fn resolve_managed_app(path: &str, d: &MacOsDetect, allow_main: bool) -> Platfor
     Ok(copy)
 }
 
-pub fn launch(path: &str, d: &MacOsDetect) -> PlatformResult<()> {
+pub fn launch(path: &str, d: &MacOsDetect) -> PlatformResult<Option<super::ProcessIdentity>> {
     let app = resolve_managed_app(path, d, true)?;
     let status = Command::new("/usr/bin/open")
         .arg(&app)
         .status()
         .map_err(|e| format!("执行 open 失败：{e}"))?;
     if status.success() {
-        Ok(())
+        Ok(None)
     } else {
         Err(format!("启动失败：{}", app.display()))
     }
@@ -1088,12 +1092,39 @@ impl EnginePlatform for MacOsPlatform {
         &self,
         main_alias: Option<&str>,
         default_label: &str,
+        _slots: &super::SlotSnapshot,
     ) -> PlatformResult<Vec<LaunchTarget>> {
         launch_targets(self, main_alias, default_label)
     }
 
-    fn launch(&self, path: &str) -> PlatformResult<()> {
+    fn launch(&self, path: &str) -> PlatformResult<Option<super::ProcessIdentity>> {
         launch(path, &self.detect)
+    }
+
+    fn process_identity_alive(&self, pid: u32, started_at: u64) -> bool {
+        let mut sys = System::new();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+        );
+        let running = running_map(&sys, &self.detect);
+        running.values().any(|&(p, s)| p == pid && s == started_at)
+    }
+
+    fn live_identities(&self) -> Vec<super::ProcessIdentity> {
+        let mut sys = System::new();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+        );
+        let mut out: Vec<super::ProcessIdentity> = running_map(&sys, &self.detect)
+            .into_values()
+            .map(|(pid, started_at)| super::ProcessIdentity { pid, started_at })
+            .collect();
+        out.sort_by_key(|i| i.started_at);
+        out
     }
 
     fn activate(

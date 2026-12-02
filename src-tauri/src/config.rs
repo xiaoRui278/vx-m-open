@@ -1,8 +1,8 @@
-//! 本地小配置（如主程序备注名），存于应用配置目录的 aliases.json。
+//! 本地小配置（主程序备注名 + Windows 实例槽位），存于应用配置目录的 aliases.json。
 //! 注意：这只影响本工具内的显示，不触碰微信本体。
 //!
-//! Schema v2：`{ schemaVersion, profiles: { wechat: { mainAlias, instanceRemarks } } }`。
-//! 旧版平铺结构（`main` / `instances`）读取时自动迁移并原子写回。
+//! Schema v3：`{ schemaVersion, profiles: { wechat: { mainAlias, windowsSlots, slotBindings } } }`。
+//! v2（instanceRemarks）与 v1 平铺结构读取时自动迁移并原子写回。
 //! 所有读改写在同一进程内互斥，临时文件唯一命名并 fsync 后 rename。
 
 use std::{
@@ -18,17 +18,11 @@ use std::{
 };
 use tauri::Manager;
 
-const SCHEMA_VERSION: u32 = 2;
-const WECHAT_PROFILE: &str = "wechat";
+use crate::platform::{InstanceSlot, SlotBinding, SlotSnapshot};
 
-/// Windows 运行实例的临时备注（按 pid + 启动时间匹配，进程关闭即失效）
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct InstanceRemark {
-    pub pid: u32,
-    pub started_at: u64,
-    pub remark: String,
-}
+const SCHEMA_VERSION: u32 = 3;
+const WECHAT_PROFILE: &str = "wechat";
+const MAX_SLOTS: usize = 50;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
@@ -36,7 +30,9 @@ struct ProfileConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     main_alias: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    instance_remarks: Vec<InstanceRemark>,
+    windows_slots: Vec<InstanceSlot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    slot_bindings: Vec<SlotBinding>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
@@ -70,7 +66,60 @@ struct LegacyAliases {
     #[serde(default)]
     main: Option<String>,
     #[serde(default)]
-    instances: Vec<InstanceRemark>,
+    instances: Vec<InstanceRemarkV2>,
+}
+
+#[derive(serde::Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+struct InstanceRemarkV2 {
+    pid: u32,
+    started_at: u64,
+    remark: String,
+}
+
+#[derive(serde::Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct ProfileConfigV2 {
+    #[serde(default)]
+    main_alias: Option<String>,
+    #[serde(default)]
+    instance_remarks: Vec<InstanceRemarkV2>,
+}
+
+#[derive(serde::Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+struct ConfigFileV2 {
+    schema_version: u32,
+    #[serde(default)]
+    profiles: BTreeMap<String, ProfileConfigV2>,
+}
+
+/// v2 → v3：每条临时备注转一个持久化槽位（名字保留，pid+启动时间原样作为绑定）
+fn migrate_v2_to_v3(v2: ConfigFileV2) -> ConfigFile {
+    let mut out = ConfigFile::empty();
+    for (profile_id, old) in v2.profiles {
+        let mut profile = ProfileConfig {
+            main_alias: old.main_alias,
+            ..ProfileConfig::default()
+        };
+        for (idx, remark) in old.instance_remarks.into_iter().enumerate() {
+            let number = idx as u32 + 1;
+            let id = format!("v2-{number}");
+            profile.windows_slots.push(InstanceSlot {
+                id: id.clone(),
+                number,
+                name: remark.remark,
+                created_at: number as u64,
+            });
+            profile.slot_bindings.push(SlotBinding {
+                slot_id: id,
+                pid: remark.pid,
+                started_at: remark.started_at,
+            });
+        }
+        out.profiles.insert(profile_id, profile);
+    }
+    out
 }
 
 /// 解析结果与是否需要迁移
@@ -109,7 +158,7 @@ fn with_config<T>(
 }
 
 /// 读取配置；文件不存在 = 首次运行。损坏文件隔离保留，版本过新则原样拒绝。
-/// 旧版结构自动迁移并写回 v2。
+/// 旧版结构自动迁移并写回 v3。
 fn load_config(file: &Path) -> Result<LoadedConfig, String> {
     let text = match fs::read_to_string(file) {
         Ok(text) => text,
@@ -148,32 +197,46 @@ fn load_config(file: &Path) -> Result<LoadedConfig, String> {
                     "配置版本 {version} 高于当前支持的 {SCHEMA_VERSION}，请升级应用后再试（原文件未改动）"
                 ));
             }
-            let config: ConfigFile = serde_json::from_value(value).map_err(|e| {
-                format!("配置结构不符合 schemaVersion {version}：{e}（原文件未改动）")
-            })?;
-            if config.schema_version != SCHEMA_VERSION {
-                return Err(format!(
-                    "配置 schemaVersion 字段不一致：{version}，已停止写入以免覆盖"
-                ));
-            }
-            LoadedConfig {
-                config,
-                migrated: false,
+            if version == 2 {
+                let v2: ConfigFileV2 = serde_json::from_value(value)
+                    .map_err(|e| format!("v2 配置结构解析失败：{e}（原文件未改动）"))?;
+                if v2.schema_version != 2 {
+                    return Err("配置 schemaVersion 字段不一致，已停止写入以免覆盖".into());
+                }
+                LoadedConfig {
+                    config: migrate_v2_to_v3(v2),
+                    migrated: true,
+                }
+            } else {
+                let config: ConfigFile = serde_json::from_value(value).map_err(|e| {
+                    format!("配置结构不符合 schemaVersion {version}：{e}（原文件未改动）")
+                })?;
+                if config.schema_version != SCHEMA_VERSION {
+                    return Err(format!(
+                        "配置 schemaVersion 字段不一致：{version}，已停止写入以免覆盖"
+                    ));
+                }
+                LoadedConfig {
+                    config,
+                    migrated: false,
+                }
             }
         }
         None => {
             let legacy: LegacyAliases = serde_json::from_value(value)
                 .map_err(|e| format!("旧版配置解析失败：{e}（原文件未改动）"))?;
-            let mut config = ConfigFile::empty();
-            config.profiles.insert(
-                WECHAT_PROFILE.to_string(),
-                ProfileConfig {
-                    main_alias: legacy.main,
-                    instance_remarks: legacy.instances,
-                },
-            );
+            let v2 = ConfigFileV2 {
+                schema_version: 2,
+                profiles: BTreeMap::from([(
+                    WECHAT_PROFILE.to_string(),
+                    ProfileConfigV2 {
+                        main_alias: legacy.main,
+                        instance_remarks: legacy.instances,
+                    },
+                )]),
+            };
             LoadedConfig {
-                config,
+                config: migrate_v2_to_v3(v2),
                 migrated: true,
             }
         }
@@ -200,7 +263,7 @@ fn quarantine_corrupt(file: &Path) -> Result<PathBuf, String> {
     Ok(backup)
 }
 
-/// 原子写 v2：唯一临时文件 → fsync → rename → 父目录 fsync。
+/// 原子写：唯一临时文件 → fsync → rename → 父目录 fsync。
 fn write_config(file: &Path, config: &ConfigFile) -> Result<(), String> {
     if let Some(parent) = file.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败：{e}"))?;
@@ -258,50 +321,216 @@ pub fn set_main_alias(app: &tauri::AppHandle, name: &str) -> Result<(), String> 
     }
     with_config(app, |file| {
         let mut config = read_config(file)?;
-        // 保留现有的实例备注，避免整体覆盖丢失
+        // 保留现有的槽位与绑定，避免整体覆盖丢失
         config.wechat_mut().main_alias = Some(trimmed.to_string());
         write_config(file, &config)
     })
 }
 
-/// 列出所有 Windows 实例备注（可能包含已退出进程的残留项，由前端按 pid+时间匹配过滤）
-pub fn list_instance_remarks(app: &tauri::AppHandle) -> Result<Vec<InstanceRemark>, String> {
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn validate_slot_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.chars().count() > 36 {
+        return Err("实例名称过长（最多 36 个字符）".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// 调用方必须已持有配置互斥锁（`with_config` 或测试辅助）
+fn create_slot_with_binding_at(
+    file: &Path,
+    name: &str,
+    pid: u32,
+    started_at: u64,
+) -> Result<InstanceSlot, String> {
+    let name = validate_slot_name(name)?;
+    let mut config = read_config(file)?;
+    let profile = config.wechat_mut();
+    if profile.windows_slots.len() >= MAX_SLOTS {
+        return Err(format!(
+            "实例槽位已达上限（{MAX_SLOTS} 个），请先删除不用的实例"
+        ));
+    }
+    let number = profile
+        .windows_slots
+        .iter()
+        .map(|s| s.number)
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let created_at = now_secs();
+    let slot = InstanceSlot {
+        id: format!("{created_at}-{number}"),
+        number,
+        name,
+        created_at,
+    };
+    profile.windows_slots.push(slot.clone());
+    profile
+        .slot_bindings
+        .retain(|b| b.slot_id != slot.id && !(b.pid == pid && b.started_at == started_at));
+    profile.slot_bindings.push(SlotBinding {
+        slot_id: slot.id.clone(),
+        pid,
+        started_at,
+    });
+    write_config(file, &config)?;
+    Ok(slot)
+}
+
+/// 调用方必须已持有配置互斥锁
+fn bind_slot_at(
+    file: &Path,
+    slot_id: &str,
+    pid: u32,
+    started_at: u64,
+    name: Option<&str>,
+) -> Result<(), String> {
+    let mut config = read_config(file)?;
+    let profile = config.wechat_mut();
+    if !profile.windows_slots.iter().any(|s| s.id == slot_id) {
+        return Err("实例槽位不存在".into());
+    }
+    if let Some(name) = name {
+        let name = validate_slot_name(name)?;
+        if !name.is_empty() {
+            if let Some(slot) = profile.windows_slots.iter_mut().find(|s| s.id == slot_id) {
+                slot.name = name;
+            }
+        }
+    }
+    profile
+        .slot_bindings
+        .retain(|b| b.slot_id != slot_id && !(b.pid == pid && b.started_at == started_at));
+    profile.slot_bindings.push(SlotBinding {
+        slot_id: slot_id.to_string(),
+        pid,
+        started_at,
+    });
+    write_config(file, &config)
+}
+
+/// 调用方必须已持有配置互斥锁
+fn rename_slot_at(file: &Path, slot_id: &str, name: &str) -> Result<(), String> {
+    let name = validate_slot_name(name)?;
+    let mut config = read_config(file)?;
+    let slot = config
+        .wechat_mut()
+        .windows_slots
+        .iter_mut()
+        .find(|s| s.id == slot_id)
+        .ok_or_else(|| "实例槽位不存在".to_string())?;
+    slot.name = name;
+    write_config(file, &config)
+}
+
+/// 调用方必须已持有配置互斥锁
+fn delete_slot_at(file: &Path, slot_id: &str) -> Result<(), String> {
+    let mut config = read_config(file)?;
+    let profile = config.wechat_mut();
+    profile.windows_slots.retain(|s| s.id != slot_id);
+    profile.slot_bindings.retain(|b| b.slot_id != slot_id);
+    write_config(file, &config)
+}
+
+/// 当前槽位与绑定快照（Windows 列表合并用）
+pub fn slot_snapshot(app: &tauri::AppHandle) -> Result<SlotSnapshot, String> {
     with_config(app, |file| {
-        Ok(read_config(file)?
-            .wechat()
-            .map(|p| p.instance_remarks.clone())
-            .unwrap_or_default())
+        let config = read_config(file)?;
+        let profile = config.wechat().cloned().unwrap_or_default();
+        Ok(SlotSnapshot {
+            slots: profile.windows_slots,
+            bindings: profile.slot_bindings,
+        })
     })
 }
 
-/// 设置单个实例备注：同一 pid+启动时间视为同一实例，upsert；空备注 = 删除该条
-pub fn set_instance_remark(
+pub fn create_slot_with_binding(
     app: &tauri::AppHandle,
+    name: &str,
     pid: u32,
     started_at: u64,
-    remark: &str,
-) -> Result<(), String> {
-    let trimmed = remark.trim();
+) -> Result<InstanceSlot, String> {
     with_config(app, |file| {
-        let mut config = read_config(file)?;
-        let profile = config.wechat_mut();
-        profile
-            .instance_remarks
-            .retain(|r| !(r.pid == pid && r.started_at == started_at));
-        if !trimmed.is_empty() {
-            profile.instance_remarks.push(InstanceRemark {
-                pid,
-                started_at,
-                remark: trimmed.to_string(),
-            });
-        }
-        // 上限 50 条，超出丢最旧的，防止无限增长
-        if profile.instance_remarks.len() > 50 {
-            let drop = profile.instance_remarks.len() - 50;
-            profile.instance_remarks.drain(0..drop);
-        }
-        write_config(file, &config)
+        create_slot_with_binding_at(file, name, pid, started_at)
     })
+}
+
+pub fn bind_slot(
+    app: &tauri::AppHandle,
+    slot_id: &str,
+    pid: u32,
+    started_at: u64,
+    name: Option<&str>,
+) -> Result<(), String> {
+    with_config(app, |file| {
+        bind_slot_at(file, slot_id, pid, started_at, name)
+    })
+}
+
+pub fn rename_slot(app: &tauri::AppHandle, slot_id: &str, name: &str) -> Result<(), String> {
+    with_config(app, |file| rename_slot_at(file, slot_id, name))
+}
+
+pub fn delete_slot(app: &tauri::AppHandle, slot_id: &str) -> Result<(), String> {
+    with_config(app, |file| delete_slot_at(file, slot_id))
+}
+
+/// 升级首启迁移：v2 临时备注只保留「进程仍存活」的条目转槽位；
+/// 死进程备注是 v2 临时态的历史残留，直接丢弃，
+/// 避免首次打开出现幽灵“已关闭”槽位。已是 v3 的配置原样不动。
+pub fn upgrade_legacy_remarks(
+    app: &tauri::AppHandle,
+    live: &[crate::platform::ProcessIdentity],
+) -> Result<(), String> {
+    with_config(app, |file| upgrade_legacy_remarks_at(file, live))
+}
+
+fn upgrade_legacy_remarks_at(
+    file: &Path,
+    live: &[crate::platform::ProcessIdentity],
+) -> Result<(), String> {
+    let loaded = load_config(file)?;
+    // 已是 v3（或首次运行无文件）：无需处理
+    if !loaded.migrated {
+        return Ok(());
+    }
+    let mut config = loaded.config;
+    let profile = config.wechat_mut();
+    let old_slots = std::mem::take(&mut profile.windows_slots);
+    let mut kept_slots = Vec::new();
+    let mut kept_bindings = Vec::new();
+    for slot in old_slots {
+        let binding = profile
+            .slot_bindings
+            .iter()
+            .find(|b| b.slot_id == slot.id)
+            .cloned();
+        match binding {
+            // 绑定进程仍存活 → 保留槽位与绑定
+            Some(b)
+                if live
+                    .iter()
+                    .any(|i| i.pid == b.pid && i.started_at == b.started_at) =>
+            {
+                kept_slots.push(slot);
+                kept_bindings.push(b);
+            }
+            // 无绑定记录的槽位（非迁移来源）保留
+            None => kept_slots.push(slot),
+            // 绑定进程已死 → v2 历史残留，槽位与绑定一并丢弃
+            Some(_) => {}
+        }
+    }
+    profile.windows_slots = kept_slots;
+    profile.slot_bindings = kept_bindings;
+    write_config(file, &config)
 }
 
 #[cfg(test)]
@@ -316,21 +545,55 @@ mod tests {
         dir.join("aliases.json")
     }
 
-    /// 测试用：在互斥区内对指定文件执行读改写
-    fn update_at(file: &Path, remark: &str) {
+    fn create_slot_with_binding(
+        file: &Path,
+        name: &str,
+        pid: u32,
+        started_at: u64,
+    ) -> Result<InstanceSlot, String> {
+        let _guard = lock_config();
+        create_slot_with_binding_at(file, name, pid, started_at)
+    }
+
+    fn rename_slot(file: &Path, slot_id: &str, name: &str) -> Result<(), String> {
+        let _guard = lock_config();
+        rename_slot_at(file, slot_id, name)
+    }
+
+    fn delete_slot(file: &Path, slot_id: &str) -> Result<(), String> {
+        let _guard = lock_config();
+        delete_slot_at(file, slot_id)
+    }
+
+    /// 测试用：在互斥区内追加一条槽位记录（并发写测试）
+    fn add_slot_at(file: &Path, name: &str, pid: u32, started_at: u64) {
         let _guard = lock_config();
         let mut config = read_config(file).unwrap();
         let profile = config.wechat_mut();
-        profile.instance_remarks.push(InstanceRemark {
-            pid: 1000,
-            started_at: 2000,
-            remark: remark.to_string(),
+        let number = profile
+            .windows_slots
+            .iter()
+            .map(|s| s.number)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let id = format!("test-{number}");
+        profile.windows_slots.push(InstanceSlot {
+            id: id.clone(),
+            number,
+            name: name.to_string(),
+            created_at: number as u64,
+        });
+        profile.slot_bindings.push(SlotBinding {
+            slot_id: id,
+            pid,
+            started_at,
         });
         write_config(file, &config).unwrap();
     }
 
     #[test]
-    fn missing_file_returns_empty_v2() {
+    fn missing_file_returns_empty_v3() {
         let file = temp_config("missing");
         let config = read_config(&file).unwrap();
         assert_eq!(config.schema_version, SCHEMA_VERSION);
@@ -338,7 +601,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_flat_file_is_migrated_to_v2() {
+    fn legacy_flat_file_is_migrated_to_v3_with_slots() {
         let file = temp_config("legacy");
         fs::write(
             &file,
@@ -348,28 +611,78 @@ mod tests {
         let config = read_config(&file).unwrap();
         let wechat = config.wechat().unwrap();
         assert_eq!(wechat.main_alias.as_deref(), Some("工作号"));
-        assert_eq!(wechat.instance_remarks.len(), 1);
+        assert_eq!(wechat.windows_slots.len(), 1);
+        assert_eq!(wechat.windows_slots[0].name, "旧备注");
+        assert_eq!(wechat.slot_bindings.len(), 1);
+        assert_eq!(wechat.slot_bindings[0].pid, 1);
+        assert_eq!(wechat.slot_bindings[0].started_at, 2);
 
         let written: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(written["schemaVersion"], 2);
-        assert_eq!(written["profiles"]["wechat"]["mainAlias"], "工作号");
+        assert_eq!(written["schemaVersion"], 3);
+        assert_eq!(
+            written["profiles"]["wechat"]["windowsSlots"][0]["name"],
+            "旧备注"
+        );
+        assert!(written["profiles"]["wechat"]
+            .get("instanceRemarks")
+            .is_none());
         assert!(written.get("main").is_none());
     }
 
     #[test]
-    fn v2_file_round_trips() {
+    fn v2_file_is_migrated_to_v3() {
         let file = temp_config("v2");
         fs::write(
             &file,
-            r#"{"schemaVersion":2,"profiles":{"wechat":{"mainAlias":"工作号","instanceRemarks":[]}}}"#,
+            r#"{"schemaVersion":2,"profiles":{"wechat":{"mainAlias":"工作号","instanceRemarks":[{"pid":7,"startedAt":8,"remark":"客服A"}]}}}"#,
         )
         .unwrap();
         let config = read_config(&file).unwrap();
-        assert_eq!(
-            config.wechat().unwrap().main_alias.as_deref(),
-            Some("工作号")
-        );
+        let wechat = config.wechat().unwrap();
+        assert_eq!(wechat.main_alias.as_deref(), Some("工作号"));
+        assert_eq!(wechat.windows_slots.len(), 1);
+        assert_eq!(wechat.windows_slots[0].number, 1);
+        assert_eq!(wechat.slot_bindings[0].slot_id, wechat.windows_slots[0].id);
+    }
+
+    #[test]
+    fn slot_create_numbers_are_monotonic_and_capped() {
+        let file = temp_config("slots");
+        for i in 1..=50 {
+            create_slot_with_binding(
+                &file,
+                &format!("槽位 {i}"),
+                1000 + i as u32,
+                2000 + i as u64,
+            )
+            .unwrap();
+        }
+        let config = read_config(&file).unwrap();
+        let numbers: Vec<u32> = config
+            .wechat()
+            .unwrap()
+            .windows_slots
+            .iter()
+            .map(|s| s.number)
+            .collect();
+        assert_eq!(numbers.first(), Some(&1));
+        assert_eq!(numbers.last(), Some(&50));
+        let error = create_slot_with_binding(&file, "第 51 个", 99, 100).unwrap_err();
+        assert!(error.contains("上限"), "unexpected: {error}");
+    }
+
+    #[test]
+    fn rename_empty_clears_name_and_delete_prunes_binding() {
+        let file = temp_config("slot-rename");
+        let slot = create_slot_with_binding(&file, "客服A", 42, 43).unwrap();
+        rename_slot(&file, &slot.id, "  ").unwrap();
+        let config = read_config(&file).unwrap();
+        assert_eq!(config.wechat().unwrap().windows_slots[0].name, "");
+        delete_slot(&file, &slot.id).unwrap();
+        let config = read_config(&file).unwrap();
+        assert!(config.wechat().unwrap().windows_slots.is_empty());
+        assert!(config.wechat().unwrap().slot_bindings.is_empty());
     }
 
     #[test]
@@ -404,22 +717,61 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_legacy_remarks_drops_dead_processes() {
+        let file = temp_config("upgrade");
+        fs::write(
+            &file,
+            r#"{"schemaVersion":2,"profiles":{"wechat":{"instanceRemarks":[{"pid":1,"startedAt":2,"remark":"旧号"},{"pid":3,"startedAt":4,"remark":"在线号"}]}}}"#,
+        )
+        .unwrap();
+        upgrade_legacy_remarks_at(
+            &file,
+            &[crate::platform::ProcessIdentity {
+                pid: 3,
+                started_at: 4,
+            }],
+        )
+        .unwrap();
+        let config = read_config(&file).unwrap();
+        let wechat = config.wechat().unwrap();
+        assert_eq!(wechat.windows_slots.len(), 1);
+        assert_eq!(wechat.windows_slots[0].name, "在线号");
+        assert_eq!(wechat.slot_bindings[0].pid, 3);
+        // 已是 v3 后再调用不再改动（即使传空存活表）
+        upgrade_legacy_remarks_at(&file, &[]).unwrap();
+        assert_eq!(
+            read_config(&file)
+                .unwrap()
+                .wechat()
+                .unwrap()
+                .windows_slots
+                .len(),
+            1
+        );
+    }
+
+    #[test]
     fn concurrent_updates_keep_all_records() {
         let file = temp_config("concurrent");
         let mut handles = Vec::new();
         for i in 0..50 {
             let file = file.clone();
             handles.push(std::thread::spawn(move || {
-                update_at(&file, &format!("备注-{i}"));
+                add_slot_at(
+                    &file,
+                    &format!("备注-{i}"),
+                    1000 + i as u32,
+                    2000 + i as u64,
+                );
             }));
         }
         for handle in handles {
             handle.join().unwrap();
         }
         let config = read_config(&file).unwrap();
-        let remarks = &config.wechat().unwrap().instance_remarks;
-        assert_eq!(remarks.len(), 50);
-        let unique: std::collections::BTreeSet<_> = remarks.iter().map(|r| &r.remark).collect();
+        let slots = &config.wechat().unwrap().windows_slots;
+        assert_eq!(slots.len(), 50);
+        let unique: std::collections::BTreeSet<_> = slots.iter().map(|s| &s.name).collect();
         assert_eq!(unique.len(), 50, "records must not be overwritten");
     }
 }

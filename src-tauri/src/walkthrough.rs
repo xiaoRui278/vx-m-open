@@ -5,7 +5,7 @@
 //! 走查用副本名固定前缀「走查测试号」，开始与结束时均做残留清理。
 #![cfg(target_os = "macos")]
 
-use crate::platform::provider;
+use crate::platform::{provider, SlotSnapshot};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -43,7 +43,7 @@ fn cleanup(names: &[&str]) {
 }
 
 fn find_copy(label: &str) -> Option<crate::platform::LaunchTarget> {
-    provider::launch_targets(None)
+    provider::launch_targets(None, &SlotSnapshot::default())
         .unwrap()
         .into_iter()
         .find(|t| t.label == label && !t.is_main)
@@ -76,7 +76,8 @@ fn walkthrough_full_flow() {
     );
 
     // 2. 列目标：主程序在列
-    let targets = provider::launch_targets(None).expect("launch_targets 不应报错");
+    let targets =
+        provider::launch_targets(None, &SlotSnapshot::default()).expect("launch_targets 不应报错");
     assert!(targets.iter().any(|t| t.is_main), "主程序应在目标列表");
     println!("[2] launch_targets ✓ 共 {} 个目标", targets.len());
 

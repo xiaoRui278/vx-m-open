@@ -22,8 +22,9 @@ pub fn run() {
             commands::rebuild_copy,
             commands::rebuild_all,
             commands::set_main_alias,
-            commands::list_instance_remarks,
-            commands::set_instance_remark,
+            commands::rename_instance_slot,
+            commands::delete_instance_slot,
+            commands::adopt_instance,
             commands::open_url,
         ])
         .setup(|app| {
@@ -37,6 +38,10 @@ pub fn run() {
             // macOS：恢复上次中断的改名/重建事务（journal 扫描）
             #[cfg(target_os = "macos")]
             platform::macos::recover_pending_operations();
+            // 升级首启：v2 临时备注只保留仍存活的进程，防止幽灵“已关闭”槽位
+            // （失败时回退到读取时的自动迁移，只是可能多出历史残留槽位）
+            let live = platform::provider::live_identities();
+            let _ = config::upgrade_legacy_remarks(app.handle(), &live);
             Ok(())
         })
         .run(tauri::generate_context!())

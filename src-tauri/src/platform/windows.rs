@@ -267,15 +267,106 @@ pub fn detect(w: &WindowsDetect) -> PlatformResult<WeChatInfo> {
     Ok(NOT_INSTALLED)
 }
 
-/// 列出主程序（含运行实例数）与每个运行中的实例
-pub fn launch_targets(
-    w: &WindowsDetect,
+/// 纯合并逻辑：槽位为主表，实时进程为辅；不依赖 sysinfo，可单测。
+#[allow(clippy::too_many_arguments)]
+fn merge_targets(
+    exe: &str,
+    version: Option<String>,
     main_alias: Option<&str>,
     default_label: &str,
-) -> PlatformResult<Vec<LaunchTarget>> {
-    let info = detect(w)?;
-    let Some(exe) = info.path.clone() else {
-        return Ok(Vec::new());
+    slots: &[super::InstanceSlot],
+    bindings: &[super::SlotBinding],
+    live: &[(u32, u64)],
+) -> Vec<LaunchTarget> {
+    let app_name = Path::new(exe)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let mut targets = vec![LaunchTarget {
+        path: exe.to_string(),
+        app_name: app_name.clone(),
+        label: main_alias
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(default_label)
+            .to_string(),
+        version: version.clone(),
+        is_main: true,
+        running: !live.is_empty(),
+        pid: None,
+        started_at: live.iter().min_by_key(|(_, t)| *t).map(|(_, t)| *t),
+        outdated: false,
+        instance_count: live.len() as u32,
+        profile_id: String::new(),
+        slot_id: None,
+        slot_number: None,
+    }];
+
+    let mut bound: Vec<(u32, u64)> = Vec::new();
+    let mut ordered_slots: Vec<&super::InstanceSlot> = slots.iter().collect();
+    ordered_slots.sort_by_key(|s| s.number);
+    for slot in ordered_slots {
+        let hit = bindings.iter().find_map(|b| {
+            if b.slot_id != slot.id {
+                return None;
+            }
+            live.iter()
+                .find(|&&(pid, started)| pid == b.pid && started == b.started_at)
+                .copied()
+        });
+        if let Some(identity) = hit {
+            bound.push(identity);
+        }
+        targets.push(LaunchTarget {
+            path: exe.to_string(),
+            app_name: app_name.clone(),
+            label: slot.name.clone(),
+            version: version.clone(),
+            is_main: false,
+            running: hit.is_some(),
+            pid: hit.map(|(pid, _)| pid),
+            started_at: hit.map(|(_, started)| started),
+            outdated: false,
+            instance_count: u32::from(hit.is_some()),
+            profile_id: String::new(),
+            slot_id: Some(slot.id.clone()),
+            slot_number: Some(slot.number),
+        });
+    }
+
+    let mut unbound: Vec<(u32, u64)> = live
+        .iter()
+        .copied()
+        .filter(|identity| !bound.contains(identity))
+        .collect();
+    unbound.sort_by_key(|&(_, started)| started);
+    for (pid, started) in unbound {
+        targets.push(LaunchTarget {
+            path: exe.to_string(),
+            app_name: String::new(),
+            label: String::new(),
+            version: version.clone(),
+            is_main: false,
+            running: true,
+            pid: Some(pid),
+            started_at: Some(started),
+            outdated: false,
+            instance_count: 1,
+            profile_id: String::new(),
+            slot_id: None,
+            slot_number: None,
+        });
+    }
+    targets
+}
+
+/// 扫描当前存活的受管微信主进程（完整 exe 路径匹配 + 排除子进程），按启动时间排序
+fn scan_live_wechat(w: &WindowsDetect) -> Vec<(u32, u64)> {
+    let Ok(info) = detect(w) else {
+        return Vec::new();
+    };
+    let Some(exe) = info.path else {
+        return Vec::new();
     };
     // 只按检测到的完整路径匹配，避免同名进程被误认为微信实例。
     let mut sys = System::new();
@@ -286,61 +377,46 @@ pub fn launch_targets(
             .with_exe(UpdateKind::OnlyIfNotSet)
             .with_cmd(UpdateKind::OnlyIfNotSet),
     );
-    let mut instances: Vec<(u32, u64)> = sys
+    let mut live: Vec<(u32, u64)> = sys
         .processes()
         .values()
         .filter(|p| {
-            let path_hit = p
-                .exe()
-                .is_some_and(|e: &Path| normalized_path(e) == normalized_path(Path::new(&exe)));
-            path_hit
+            p.exe()
+                .is_some_and(|e: &Path| normalized_path(e) == normalized_path(Path::new(&exe)))
                 // 排除 Chromium 风格子进程（--type=renderer 等）
-                && !p.cmd().iter().any(|a| a.to_string_lossy().starts_with("--type="))
+                && !p
+                    .cmd()
+                    .iter()
+                    .any(|a| a.to_string_lossy().starts_with("--type="))
         })
         .map(|p| (p.pid().as_u32(), p.start_time()))
         .collect();
-    instances.sort_by_key(|&(_, t)| t);
+    live.sort_by_key(|&(_, t)| t);
+    live
+}
 
-    let count = instances.len() as u32;
-    let app_name = Path::new(&exe)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+/// 列出主程序（含运行实例数）、持久化槽位与未关联的运行实例
+pub fn launch_targets(
+    w: &WindowsDetect,
+    main_alias: Option<&str>,
+    default_label: &str,
+    slots: &super::SlotSnapshot,
+) -> PlatformResult<Vec<LaunchTarget>> {
+    let info = detect(w)?;
+    let Some(exe) = info.path.clone() else {
+        return Ok(Vec::new());
+    };
+    let live = scan_live_wechat(w);
 
-    let mut targets = vec![LaunchTarget {
-        path: exe.clone(),
-        app_name,
-        label: main_alias
-            .filter(|s| !s.trim().is_empty())
-            // 语言中立标记值，前端对主程序做 i18n 映射
-            .unwrap_or(default_label)
-            .to_string(),
-        version: info.version.clone(),
-        is_main: true,
-        running: count > 0,
-        pid: None,
-        started_at: instances.first().map(|&(_, t)| t),
-        outdated: false,
-        instance_count: count,
-        profile_id: String::new(),
-    }];
-
-    for (i, &(pid, started)) in instances.iter().enumerate() {
-        targets.push(LaunchTarget {
-            path: exe.clone(),
-            app_name: String::new(),
-            label: format!("Instance {}", i + 1),
-            version: info.version.clone(),
-            is_main: false,
-            running: true,
-            pid: Some(pid),
-            started_at: Some(started),
-            outdated: false,
-            instance_count: 1,
-            profile_id: String::new(),
-        });
-    }
-    Ok(targets)
+    Ok(merge_targets(
+        &exe,
+        info.version,
+        main_alias,
+        default_label,
+        &slots.slots,
+        &slots.bindings,
+        &live,
+    ))
 }
 
 // ---------- 互斥体处理 ----------
@@ -624,7 +700,11 @@ fn snapshot_wechat_pids(exe: &str) -> std::collections::HashSet<u32> {
 
 /// 以挂起方式启动微信，恢复执行后轮询关闭单实例互斥体
 /// （exe 名与互斥体片段均来自 profile 声明）
-pub fn launch(path: &str, w: &WindowsDetect, mutex_marks: &[String]) -> PlatformResult<()> {
+pub fn launch(
+    path: &str,
+    w: &WindowsDetect,
+    mutex_marks: &[String],
+) -> PlatformResult<Option<super::ProcessIdentity>> {
     managed_executable(path, w)?;
     let before = snapshot_wechat_pids(path);
     let exe_wide = to_wide(path);
@@ -697,7 +777,7 @@ pub fn launch(path: &str, w: &WindowsDetect, mutex_marks: &[String]) -> Platform
         };
         for tpid in &ordered {
             match close_wechat_mutex(*tpid, mutex_marks) {
-                Ok((true, _)) => return Ok(()),
+                Ok((true, _)) => return Ok(identity_of(*tpid)),
                 Ok((false, names)) => {
                     if !names.is_empty() {
                         last_names = names;
@@ -716,7 +796,8 @@ pub fn launch(path: &str, w: &WindowsDetect, mutex_marks: &[String]) -> Platform
             && last_err.is_none()
             && ordered.iter().any(|p| has_visible_window(*p))
         {
-            return Ok(());
+            let pid = ordered.iter().copied().find(|p| has_visible_window(*p));
+            return Ok(pid.and_then(identity_of));
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -729,7 +810,8 @@ pub fn launch(path: &str, w: &WindowsDetect, mutex_marks: &[String]) -> Platform
         .filter(|p| !before.contains(p) || *p == pid)
         .collect();
     if last_err.is_none() && candidates.iter().any(|p| has_visible_window(*p)) {
-        return Ok(());
+        let pid = candidates.iter().copied().find(|p| has_visible_window(*p));
+        return Ok(pid.and_then(identity_of));
     }
     let any_alive = !candidates.is_empty();
     if !any_alive {
@@ -869,6 +951,25 @@ fn descendant_pids(pid: u32) -> Vec<(u32, u64, String)> {
     result
 }
 
+fn identity_of(pid: u32) -> Option<super::ProcessIdentity> {
+    current_process_start_time(pid).map(|started_at| super::ProcessIdentity { pid, started_at })
+}
+
+/// 进程身份是否仍存活：pid + 启动时间 + 受管 exe 路径三重校验
+pub fn process_identity_alive(pid: u32, started_at: u64, w: &WindowsDetect) -> bool {
+    scan_live_wechat(w)
+        .iter()
+        .any(|&(p, s)| p == pid && s == started_at)
+}
+
+/// 当前存活的受管微信进程身份（升级迁移用）
+pub fn live_identities(w: &WindowsDetect) -> Vec<super::ProcessIdentity> {
+    scan_live_wechat(w)
+        .into_iter()
+        .map(|(pid, started_at)| super::ProcessIdentity { pid, started_at })
+        .collect()
+}
+
 fn current_process_start_time(pid: u32) -> Option<u64> {
     let mut sys = System::new();
     sys.refresh_processes_specifics(
@@ -997,12 +1098,21 @@ impl EnginePlatform for WindowsPlatform {
         &self,
         main_alias: Option<&str>,
         default_label: &str,
+        slots: &super::SlotSnapshot,
     ) -> PlatformResult<Vec<LaunchTarget>> {
-        launch_targets(&self.detect, main_alias, default_label)
+        launch_targets(&self.detect, main_alias, default_label, slots)
     }
 
-    fn launch(&self, path: &str) -> PlatformResult<()> {
+    fn launch(&self, path: &str) -> PlatformResult<Option<super::ProcessIdentity>> {
         launch(path, &self.detect, &self.multi_instance.mutex_marks)
+    }
+
+    fn process_identity_alive(&self, pid: u32, started_at: u64) -> bool {
+        process_identity_alive(pid, started_at, &self.detect)
+    }
+
+    fn live_identities(&self) -> Vec<super::ProcessIdentity> {
+        live_identities(&self.detect)
     }
 
     fn activate(
@@ -1061,5 +1171,89 @@ mod tests {
             normalized_path(Path::new(r"D:\\Weixin\\Weixin.exe")),
             normalized_path(Path::new(r"D:\Weixin\Weixin.exe"))
         );
+    }
+
+    fn slot(id: &str, number: u32, name: &str) -> super::super::InstanceSlot {
+        super::super::InstanceSlot {
+            id: id.into(),
+            number,
+            name: name.into(),
+            created_at: number as u64,
+        }
+    }
+
+    fn binding(slot_id: &str, pid: u32, started_at: u64) -> super::super::SlotBinding {
+        super::super::SlotBinding {
+            slot_id: slot_id.into(),
+            pid,
+            started_at,
+        }
+    }
+
+    #[test]
+    fn merge_targets_binds_running_and_marks_stopped() {
+        let slots = vec![slot("a", 1, "工作号"), slot("b", 2, "")];
+        let bindings = vec![binding("a", 100, 10), binding("b", 200, 20)];
+        let live = vec![(100, 10)];
+        let targets = merge_targets(
+            r"C:\WeChat\WeChat.exe",
+            Some("4.1.5".into()),
+            None,
+            "WeChat",
+            &slots,
+            &bindings,
+            &live,
+        );
+        assert_eq!(targets.len(), 3); // 主程序 + 2 槽位
+        assert!(targets[0].is_main);
+        assert_eq!(targets[0].instance_count, 1);
+        let a = &targets[1];
+        assert!(a.running);
+        assert_eq!(a.pid, Some(100));
+        assert_eq!(a.label, "工作号");
+        let b = &targets[2];
+        assert!(!b.running);
+        assert_eq!(b.pid, None);
+        assert_eq!(b.slot_number, Some(2));
+    }
+
+    #[test]
+    fn merge_targets_appends_unbound_processes_last() {
+        let slots = vec![slot("a", 1, "")];
+        let bindings = vec![binding("a", 100, 10)];
+        let live = vec![(100, 10), (300, 30)];
+        let targets = merge_targets(
+            r"C:\WeChat\WeChat.exe",
+            None,
+            None,
+            "WeChat",
+            &slots,
+            &bindings,
+            &live,
+        );
+        assert_eq!(targets.len(), 3);
+        let unbound = targets.last().unwrap();
+        assert_eq!(unbound.slot_id, None);
+        assert!(unbound.running);
+        assert_eq!(unbound.pid, Some(300));
+    }
+
+    #[test]
+    fn merge_targets_stale_binding_shows_stopped_without_duplicate() {
+        let slots = vec![slot("a", 1, "客服A")];
+        let bindings = vec![binding("a", 100, 10)];
+        let live: Vec<(u32, u64)> = vec![];
+        let targets = merge_targets(
+            r"C:\WeChat\WeChat.exe",
+            None,
+            None,
+            "WeChat",
+            &slots,
+            &bindings,
+            &live,
+        );
+        assert_eq!(targets.len(), 2);
+        assert!(!targets[1].running);
+        assert_eq!(targets[1].label, "客服A");
     }
 }

@@ -28,12 +28,39 @@ pub async fn detect_wechat() -> Result<WeChatInfo, String> {
 #[tauri::command]
 pub async fn list_launch_targets(app: AppHandle) -> Result<Vec<LaunchTarget>, String> {
     let alias = config::main_alias(&app).ok().flatten();
-    run_blocking(move || provider::launch_targets(alias.as_deref())).await
+    let slots = config::slot_snapshot(&app)?;
+    run_blocking(move || provider::launch_targets(alias.as_deref(), &slots)).await
 }
 
 #[tauri::command]
-pub async fn launch_instance(path: String) -> Result<(), String> {
-    run_blocking(move || provider::launch(&path)).await
+pub async fn launch_instance(
+    app: AppHandle,
+    path: String,
+    slot_id: Option<String>,
+    name: Option<String>,
+) -> Result<(), String> {
+    let identity = run_blocking(move || provider::launch(&path)).await?;
+    let Some(identity) = identity else {
+        return Ok(());
+    };
+    match slot_id {
+        Some(slot_id) => config::bind_slot(
+            &app,
+            &slot_id,
+            identity.pid,
+            identity.started_at,
+            name.as_deref(),
+        )
+        .map_err(|e| format!("实例已启动，但保存实例记录失败：{e}")),
+        None => config::create_slot_with_binding(
+            &app,
+            name.as_deref().unwrap_or(""),
+            identity.pid,
+            identity.started_at,
+        )
+        .map(|_| ())
+        .map_err(|e| format!("实例已启动，但保存实例记录失败：{e}")),
+    }
 }
 
 #[tauri::command]
@@ -69,9 +96,10 @@ pub async fn generate_copy(app: AppHandle, name: String) -> Result<(), String> {
 /// （payload: { done, total, label }），单个失败不中断整体。
 #[tauri::command]
 pub async fn rebuild_all(app: AppHandle) -> Result<u32, String> {
+    let alias = config::main_alias(&app).ok().flatten();
+    let slots = config::slot_snapshot(&app)?;
     run_blocking(move || {
-        let alias = config::main_alias(&app).ok().flatten();
-        let targets: Vec<LaunchTarget> = provider::launch_targets(alias.as_deref())?;
+        let targets: Vec<LaunchTarget> = provider::launch_targets(alias.as_deref(), &slots)?;
         let outdated: Vec<LaunchTarget> = targets
             .into_iter()
             .filter(|t| !t.is_main && t.outdated && !t.running)
@@ -235,16 +263,38 @@ pub async fn set_main_alias(app: AppHandle, name: String) -> Result<(), String> 
 }
 
 #[tauri::command]
-pub async fn list_instance_remarks(app: AppHandle) -> Result<Vec<config::InstanceRemark>, String> {
-    run_blocking(move || config::list_instance_remarks(&app)).await
+pub async fn rename_instance_slot(
+    app: AppHandle,
+    slot_id: String,
+    name: String,
+) -> Result<(), String> {
+    // 配置操作是短临界区，直接在当前 async 上下文执行，不进 spawn_blocking
+    config::rename_slot(&app, &slot_id, &name)
 }
 
 #[tauri::command]
-pub async fn set_instance_remark(
-    app: AppHandle,
-    pid: u32,
-    started_at: u64,
-    remark: String,
-) -> Result<(), String> {
-    run_blocking(move || config::set_instance_remark(&app, pid, started_at, &remark)).await
+pub async fn delete_instance_slot(app: AppHandle, slot_id: String) -> Result<(), String> {
+    let snapshot = config::slot_snapshot(&app)?;
+    if let Some(binding) = snapshot.bindings.iter().find(|b| b.slot_id == slot_id) {
+        let (pid, started_at) = (binding.pid, binding.started_at);
+        let alive = run_blocking(move || {
+            Ok::<bool, String>(provider::process_identity_alive(pid, started_at))
+        })
+        .await?;
+        if alive {
+            return Err("请先关闭该实例，再删除槽位".into());
+        }
+    }
+    config::delete_slot(&app, &slot_id)
+}
+
+#[tauri::command]
+pub async fn adopt_instance(app: AppHandle, pid: u32, started_at: u64) -> Result<(), String> {
+    let alive =
+        run_blocking(move || Ok::<bool, String>(provider::process_identity_alive(pid, started_at)))
+            .await?;
+    if !alive {
+        return Err("进程已退出或不属于受管理的微信实例".into());
+    }
+    config::create_slot_with_binding(&app, "", pid, started_at).map(|_| ())
 }

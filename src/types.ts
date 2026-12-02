@@ -22,13 +22,10 @@ export interface LaunchTarget {
   instanceCount: number;
   /** 所属应用 profile（微信恒 "wechat"，UI 暂不展示） */
   profileId: string;
-}
-
-/** Windows 运行实例的临时备注（按 pid + 启动时间匹配，进程关闭即失效） */
-export interface InstanceRemark {
-  pid: number;
-  startedAt: number;
-  remark: string;
+  /** Windows 持久化槽位 id；macOS / 主程序 / 未关联进程为 null */
+  slotId: string | null;
+  /** 槽位创建序号（自动命名“实例 N”用） */
+  slotNumber: number | null;
 }
 
 /** 远程兼容清单中单个 profile 的状态（v1.3，与 manifest 字段对齐） */
