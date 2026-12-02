@@ -734,6 +734,12 @@ button:disabled { cursor: not-allowed; }
 
 .instance-row:hover { border-color: var(--border-strong); }
 
+.instance-row[data-state="running"] { background: var(--ok-weak); }
+
+.instance-name-line { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+
+.instance-row[data-state="running"] .state-dot { background: var(--ok); opacity: 1; }
+
 .instance-badge {
   width: 34px;
   height: 34px;

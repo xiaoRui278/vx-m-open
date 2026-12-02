@@ -14,8 +14,11 @@ pub trait EnginePlatform {
         &self,
         main_alias: Option<&str>,
         default_label: &str,
+        slots: &super::SlotSnapshot,
     ) -> PlatformResult<Vec<LaunchTarget>>;
-    fn launch(&self, path: &str) -> PlatformResult<()>;
+    fn launch(&self, path: &str) -> PlatformResult<Option<super::ProcessIdentity>>;
+    /// 进程身份是否仍存活（pid + 启动时间 + 受管 exe 口径）
+    fn process_identity_alive(&self, pid: u32, started_at: u64) -> bool;
     fn activate(&self, path: &str, pid: Option<u32>, started_at: Option<u64>)
         -> PlatformResult<()>;
     fn terminate(&self, pid: u32, started_at: u64) -> PlatformResult<()>;
@@ -52,17 +55,26 @@ pub fn detect() -> PlatformResult<WeChatInfo> {
     require(profiles::builtin())?.detect_app()
 }
 
-pub fn launch_targets(main_alias: Option<&str>) -> PlatformResult<Vec<LaunchTarget>> {
+pub fn launch_targets(
+    main_alias: Option<&str>,
+    slots: &super::SlotSnapshot,
+) -> PlatformResult<Vec<LaunchTarget>> {
     let p = profiles::builtin();
-    let mut targets = require(p)?.launch_targets(main_alias, &p.name.en)?;
+    let mut targets = require(p)?.launch_targets(main_alias, &p.name.en, slots)?;
     for t in &mut targets {
         t.profile_id = p.id.clone();
     }
     Ok(targets)
 }
 
-pub fn launch(path: &str) -> PlatformResult<()> {
+pub fn launch(path: &str) -> PlatformResult<Option<super::ProcessIdentity>> {
     require(profiles::builtin())?.launch(path)
+}
+
+pub fn process_identity_alive(pid: u32, started_at: u64) -> bool {
+    require(profiles::builtin())
+        .map(|p| p.process_identity_alive(pid, started_at))
+        .unwrap_or(false)
 }
 
 pub fn activate(path: &str, pid: Option<u32>, started_at: Option<u64>) -> PlatformResult<()> {

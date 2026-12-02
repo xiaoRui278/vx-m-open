@@ -3,7 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import * as api from "../api";
 import { installUpdate, updaterAvailable } from "../updater";
 import { t } from "../i18n";
-import type { InstanceRemark, LaunchTarget, RemoteProfileStatus, WeChatInfo } from "../types";
+import type { LaunchTarget, RemoteProfileStatus, WeChatInfo } from "../types";
 import { inTauri } from "../api";
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -25,7 +25,6 @@ export const useAppStore = defineStore("app", {
   state: () => ({
     info: null as WeChatInfo | null,
     targets: [] as LaunchTarget[],
-    instanceRemarks: [] as InstanceRemark[],
     busy: false,
     busyText: "",
     message: "",
@@ -47,14 +46,12 @@ export const useAppStore = defineStore("app", {
   actions: {
     async refreshAll() {
       try {
-        const [info, targets, remarks] = await Promise.all([
+        const [info, targets] = await Promise.all([
           api.detectWechat(),
           api.listLaunchTargets(),
-          api.listInstanceRemarks(),
         ]);
         this.info = info;
         this.targets = targets;
-        this.instanceRemarks = remarks;
       } catch (e) {
         this.showMessage(String(e), "error");
       }
@@ -82,9 +79,9 @@ export const useAppStore = defineStore("app", {
         this.busyText = "";
       }
     },
-    async launch(path: string) {
+    async launch(path: string, slotId?: string, name?: string) {
       await this.runLong(t("launching"), async () => {
-        await api.launchInstance(path);
+        await api.launchInstance(path, slotId, name);
       });
     },
     async activate(path: string, pid: number | null, startedAt: number | null) {
@@ -120,10 +117,22 @@ export const useAppStore = defineStore("app", {
         await api.setMainAlias(name);
       });
     },
-    /** 设置 Windows 实例备注（跟随进程，进程关闭即失效） */
-    async setInstanceRemark(pid: number, startedAt: number, remark: string) {
+    /** 重命名 Windows 实例槽位（关闭后仍保留） */
+    async renameInstanceSlot(slotId: string, name: string) {
       await this.runLong(t("saving"), async () => {
-        await api.setInstanceRemark(pid, startedAt, remark);
+        await api.renameInstanceSlot(slotId, name);
+      });
+    },
+    /** 删除已关闭的实例槽位（仅本工具内记录） */
+    async deleteInstanceSlot(slotId: string) {
+      await this.runLong(t("deleting"), async () => {
+        await api.deleteInstanceSlot(slotId);
+      });
+    },
+    /** 把未关联的运行进程保存为实例槽位 */
+    async adoptInstance(pid: number, startedAt: number) {
+      await this.runLong(t("saving"), async () => {
+        await api.adoptInstance(pid, startedAt);
       });
     },
     /** 启动时读取应用版本并检查官网最新版本 */

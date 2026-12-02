@@ -78,3 +78,6 @@ Windows 走 Fluent 的层级 + 4px 控件圆角语言。禁止「通用 Web 卡�
 - macOS：侧边栏（品牌 + 导航 + 版本脚注）+ page-head + 内容
 - Windows：自绘标题栏（caption 三钮）+ NavigationView（3px 选中指示条）+ 内容
 - 实例状态：卡片 tint 底 + 发丝边框 + 名称行圆点三通道；无胶囊、无色条
+- Windows 实例行状态：运行中 = `ok-weak` tint + `ok` 圆点；已关闭 = `surface` 无 tint +
+  灰点 + 「已关闭」次级标签；未关联运行实例同运行态着色，名称显示「未关联」。
+  全部复用现有主题令牌，不引入新色值。

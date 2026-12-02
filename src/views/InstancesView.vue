@@ -33,7 +33,7 @@ const remoteBannerText = computed(() => {
 
 // ================= 弹框（创建 / 改名 / 删除 / 重建确认） =================
 const showModal = ref(false);
-const modalMode = ref<"create" | "rename" | "instance-remark" | "delete" | "rebuild" | "rebuildall" | "launch-new">("create");
+const modalMode = ref<"create" | "rename" | "slot-rename" | "slot-delete" | "delete" | "rebuild" | "rebuildall" | "launch-new">("create");
 const renameTarget = ref<LaunchTarget | null>(null);
 const confirmTarget = ref<LaunchTarget | null>(null);
 const isMainRename = ref(false);
@@ -41,7 +41,7 @@ const nameInput = ref("");
 const submitting = ref(false);
 
 const isConfirmMode = computed(
-  () => modalMode.value === "delete" || modalMode.value === "rebuild" || modalMode.value === "rebuildall",
+  () => modalMode.value === "delete" || modalMode.value === "slot-delete" || modalMode.value === "rebuild" || modalMode.value === "rebuildall",
 );
 
 const modalTitle = computed(() => {
@@ -54,8 +54,10 @@ const modalTitle = computed(() => {
       return t("deleteTitle", { name: confirmTarget.value?.label ?? "" });
     case "rebuild":
       return t("rebuildTitle", { name: confirmTarget.value?.label ?? "" });
-    case "instance-remark":
-      return t("instanceRemarkTitle");
+    case "slot-rename":
+      return t("renameInstanceTitle");
+    case "slot-delete":
+      return t("deleteSlotTitle", { name: slotLabel(confirmTarget.value) });
     case "launch-new":
       return t("launchNew");
     default:
@@ -73,10 +75,11 @@ const modalHint = computed(() => {
       return t("deleteHint");
     case "rebuild":
       return t("rebuildHint");
-    case "instance-remark":
-      return t("instanceRemarkHint");
+    case "slot-rename":
     case "launch-new":
-      return t("instanceRemarkHint");
+      return t("slotNameHint");
+    case "slot-delete":
+      return t("deleteSlotHint");
     default:
       return isMainRename.value ? t("aliasHint") : t("renameHint");
   }
@@ -87,6 +90,7 @@ const busyLabel = computed(() => {
     case "create":
       return t("creating");
     case "delete":
+    case "slot-delete":
       return t("deleting");
     case "rebuild":
     case "rebuildall":
@@ -109,13 +113,14 @@ const confirmLabel = computed(() => {
     case "rebuild":
       return t("rebuild");
     case "rename":
+    case "slot-rename":
       return t("save");
-    case "instance-remark":
-      return t("saveRemark");
+    case "slot-delete":
+      return t("remove");
     case "launch-new":
       return t("launchNew");
     default:
-      return t("saveRemark");
+      return t("save");
   }
 });
 
@@ -141,13 +146,22 @@ function openRename(x: LaunchTarget) {
   showModal.value = true;
 }
 
-/** 打开 Windows 实例备注弹框（跟随进程，pid + 启动时间匹配） */
-function openInstanceRemark(x: LaunchTarget) {
-  modalMode.value = "instance-remark";
+/** 打开实例重命名弹框（运行中 / 已关闭均可，关闭后名字仍保留） */
+function openSlotRename(x: LaunchTarget) {
+  modalMode.value = "slot-rename";
   renameTarget.value = x;
   confirmTarget.value = null;
   isMainRename.value = false;
-  nameInput.value = instanceDisplayName(x) ?? "";
+  nameInput.value = x.label;
+  showModal.value = true;
+}
+
+/** 删除已关闭槽位确认（只删本工具记录） */
+function openSlotDelete(x: LaunchTarget) {
+  modalMode.value = "slot-delete";
+  renameTarget.value = null;
+  confirmTarget.value = x;
+  isMainRename.value = false;
   showModal.value = true;
 }
 
@@ -194,12 +208,14 @@ async function confirmModal() {
     if (modalMode.value === "launch-new") {
       const path = mainTarget.value?.path ?? "";
       showModal.value = false;
-      await runLaunchWithRemark(path, nameInput.value);
+      await runLaunchNew(path, nameInput.value);
       return;
     }
     if (isConfirmMode.value && confirmTarget.value) {
       if (modalMode.value === "delete") {
         await store.deleteCopy(confirmTarget.value.path);
+      } else if (modalMode.value === "slot-delete") {
+        await store.deleteInstanceSlot(confirmTarget.value.slotId as string);
       } else {
         await store.rebuildCopy(confirmTarget.value.path);
       }
@@ -210,12 +226,8 @@ async function confirmModal() {
         showModal.value = false;
         await runCreateProgress(name);
         return;
-      } else if (modalMode.value === "instance-remark" && renameTarget.value?.pid != null && renameTarget.value.startedAt != null) {
-        await store.setInstanceRemark(
-          renameTarget.value.pid,
-          renameTarget.value.startedAt,
-          name,
-        );
+      } else if (modalMode.value === "slot-rename" && renameTarget.value?.slotId) {
+        await store.renameInstanceSlot(renameTarget.value.slotId, name);
       } else if (isMainRename.value) {
         await store.setMainAlias(name);
       } else if (renameTarget.value) {
@@ -287,26 +299,9 @@ async function runRebuildAll() {
   }
 }
 
-/** 启动新实例并按需挂备注：启动完成后轮询识别新 pid（不在启动前快照中的实例），把备注写上去 */
-async function runLaunchWithRemark(path: string, remark: string) {
-  const before = new Set(
-    store.targets.filter((t: LaunchTarget) => !t.isMain && t.pid != null).map((t: LaunchTarget) => t.pid as number),
-  );
-  await store.launch(path);
-  const name = remark.trim();
-  if (!name) return;
-  // store.launch 的 runLong 已做了一次 refreshAll；新实例通常已出现，最多再等 5 轮
-  for (let i = 0; i < 5; i++) {
-    const fresh = store.targets.find(
-      (t: LaunchTarget) => !t.isMain && t.pid != null && !before.has(t.pid as number) && t.startedAt != null,
-    );
-    if (fresh) {
-      await store.setInstanceRemark(fresh.pid as number, fresh.startedAt as number, name);
-      return;
-    }
-    await new Promise((r) => setTimeout(r, 600));
-    await store.refreshAll();
-  }
+/** 启动新实例：名字可留空（自动命名“实例 N”），后端建槽位并绑定进程 */
+async function runLaunchNew(path: string, name: string) {
+  await store.launch(path, undefined, name.trim());
 }
 
 // ================= 事件监听 =================
@@ -351,13 +346,16 @@ function displayName(x: LaunchTarget): string {
   return x.isMain && x.label === "WeChat" ? t("wechat") : x.label;
 }
 
-/** Windows 实例备注：按 pid + 启动时间匹配，跟随进程 */
-function instanceDisplayName(x: LaunchTarget): string | null {
-  return (
-    store.instanceRemarks.find(
-      (r) => r.pid === x.pid && r.startedAt === x.startedAt,
-    )?.remark ?? null
-  );
+/** 槽位显示名：自定义名优先，否则“实例 N”；无槽位返回未关联文案 */
+function slotLabel(x: LaunchTarget | null): string {
+  if (!x) return "";
+  if (x.label) return x.label;
+  return x.slotNumber ? `${t("instance")} ${x.slotNumber}` : t("unbound");
+}
+
+function instanceLabel(x: LaunchTarget): string {
+  if (x.slotId) return slotLabel(x);
+  return x.running ? t("unbound") : "";
 }
 
 function closeTarget(x: LaunchTarget) {
@@ -540,12 +538,21 @@ const anyDialogOpen = computed(
 
       <template v-if="winInstances.length">
         <h2 class="section-label" style="margin-top: 18px">
-          {{ t("runningLabel") }}（{{ winInstances.length }}）
+          {{ t("instancesLabel") }}（{{ winInstances.length }}）
         </h2>
-        <article v-for="(x, i) in winInstances" :key="x.pid ?? i" class="instance-row">
-          <div class="instance-badge" aria-hidden="true">{{ i + 1 }}</div>
+        <article
+          v-for="x in winInstances"
+          :key="x.slotId ?? `pid-${x.pid}`"
+          class="instance-row"
+          :data-state="x.running ? 'running' : 'stopped'"
+        >
+          <div class="instance-badge" aria-hidden="true">{{ x.slotNumber ?? "—" }}</div>
           <div class="row-fill">
-            <div class="instance-name">{{ instanceDisplayName(x) ?? `${t("instance")} ${i + 1}` }}</div>
+            <div class="instance-name-line">
+              <span class="state-dot" aria-hidden="true"></span>
+              <span class="instance-name">{{ instanceLabel(x) }}</span>
+              <span v-if="!x.running" class="tag copy">{{ t("stopped") }}</span>
+            </div>
             <div class="instance-meta">
               <span v-if="x.pid" class="meta-pid">PID {{ x.pid }}</span>
               <span v-if="x.pid && x.startedAt" class="dot-sep">·</span>
@@ -553,15 +560,31 @@ const anyDialogOpen = computed(
             </div>
           </div>
           <div class="actions">
-            <button v-if="!opsBlocked" class="btn sm" :disabled="store.busy || anyDialogOpen" @click="openInstanceRemark(x)">
-              <span aria-hidden="true" v-html="icons.pencil"></span>{{ t("remark") }}
-            </button>
-            <button class="btn sm" :disabled="store.busy || anyDialogOpen" @click="store.activate(x.path, x.pid, x.startedAt)">
-              <span aria-hidden="true" v-html="icons.target"></span>{{ t("activate") }}
-            </button>
-            <button class="btn danger sm" :disabled="store.busy || anyDialogOpen" @click="closeTarget(x)">
-              <span aria-hidden="true" v-html="icons.power"></span>{{ t("close") }}
-            </button>
+            <template v-if="x.running">
+              <button v-if="x.slotId && !opsBlocked" class="btn sm" :disabled="store.busy || anyDialogOpen" @click="openSlotRename(x)">
+                <span aria-hidden="true" v-html="icons.pencil"></span>{{ t("rename") }}
+              </button>
+              <button v-if="!x.slotId" class="btn sm" :disabled="store.busy || anyDialogOpen" @click="store.adoptInstance(x.pid as number, x.startedAt as number)">
+                <span aria-hidden="true" v-html="icons.target"></span>{{ t("adopt") }}
+              </button>
+              <button class="btn sm" :disabled="store.busy || anyDialogOpen" @click="store.activate(x.path, x.pid, x.startedAt)">
+                <span aria-hidden="true" v-html="icons.target"></span>{{ t("activate") }}
+              </button>
+              <button class="btn danger sm" :disabled="store.busy || anyDialogOpen" @click="closeTarget(x)">
+                <span aria-hidden="true" v-html="icons.power"></span>{{ t("close") }}
+              </button>
+            </template>
+            <template v-else>
+              <button class="btn primary sm" :disabled="store.busy || anyDialogOpen" @click="store.launch(x.path, x.slotId ?? undefined)">
+                <span aria-hidden="true" v-html="icons.play"></span>{{ t("launchSlot") }}
+              </button>
+              <button class="btn sm" :disabled="store.busy || anyDialogOpen" @click="openSlotRename(x)">
+                <span aria-hidden="true" v-html="icons.pencil"></span>{{ t("rename") }}
+              </button>
+              <button class="btn danger sm" :disabled="store.busy || anyDialogOpen" @click="openSlotDelete(x)">
+                <span aria-hidden="true" v-html="icons.power"></span>{{ t("remove") }}
+              </button>
+            </template>
           </div>
         </article>
       </template>
@@ -578,8 +601,8 @@ const anyDialogOpen = computed(
 
   <!-- 通用弹框（改名 / 删除确认 / 重建确认 / 全部重建确认）；点空白不关闭，防误触，Esc 可关 -->
   <div v-if="showModal" class="overlay">
-    <div class="dialog" :class="{ 'danger-dialog': modalMode === 'delete' }">
-      <div v-if="modalMode === 'delete' || modalMode === 'rebuild' || modalMode === 'rebuildall'" class="dialog-badge" aria-hidden="true" v-html="icons.alert"></div>
+    <div class="dialog" :class="{ 'danger-dialog': modalMode === 'delete' || modalMode === 'slot-delete' }">
+      <div v-if="modalMode === 'delete' || modalMode === 'slot-delete' || modalMode === 'rebuild' || modalMode === 'rebuildall'" class="dialog-badge" aria-hidden="true" v-html="icons.alert"></div>
       <h3 class="dialog-title">{{ modalTitle }}</h3>
       <p class="dialog-hint">{{ modalHint }}</p>
       <input
@@ -588,14 +611,14 @@ const anyDialogOpen = computed(
         class="dialog-input"
         maxlength="36"
         :disabled="submitting"
-        :placeholder="modalMode === 'launch-new' || isMainRename || modalMode === 'instance-remark' ? t('remarkPlaceholder') : t('createPlaceholder')"
+        :placeholder="modalMode === 'launch-new' || isMainRename || modalMode === 'slot-rename' ? t('remarkPlaceholder') : t('createPlaceholder')"
         @keyup.enter="confirmModal"
       />
       <div class="dialog-actions">
         <button class="btn" :disabled="submitting" @click="showModal = false">{{ t("cancel") }}</button>
         <button
           class="btn"
-          :class="modalMode === 'delete' ? 'danger-solid' : 'primary'"
+          :class="modalMode === 'delete' || modalMode === 'slot-delete' ? 'danger-solid' : 'primary'"
           :disabled="submitting || (!isConfirmMode && modalMode !== 'launch-new' && !nameInput.trim())"
           @click="confirmModal"
         >

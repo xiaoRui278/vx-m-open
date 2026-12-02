@@ -22,8 +22,9 @@ pub fn run() {
             commands::rebuild_copy,
             commands::rebuild_all,
             commands::set_main_alias,
-            commands::list_instance_remarks,
-            commands::set_instance_remark,
+            commands::rename_instance_slot,
+            commands::delete_instance_slot,
+            commands::adopt_instance,
             commands::open_url,
         ])
         .setup(|app| {

@@ -5,7 +5,44 @@
 //! 机制逻辑，所有应用专属参数（App 名、Bundle ID、互斥体片段、注册表键等）
 //! 来自 `crate::profiles` 的声明。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+/// 进程身份：pid + 启动时间双键，与各平台 `ensure_managed_process` 同口径
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessIdentity {
+    pub pid: u32,
+    pub started_at: u64,
+}
+
+/// Windows 持久化实例槽位（关闭微信后仍保留）
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceSlot {
+    pub id: String,
+    /// 创建序号，从 1 递增；删除不复用、不重排
+    pub number: u32,
+    /// 空串 = 未命名，前端显示“实例 N”
+    pub name: String,
+    pub created_at: u64,
+}
+
+/// 槽位与运行进程的绑定（随配置落盘，工具重启后可对账）
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SlotBinding {
+    pub slot_id: String,
+    pub pid: u32,
+    pub started_at: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+// 字段仅 Windows 目标读取；macOS 实现忽略，避免按目标编译时 dead_code 告警
+#[allow(dead_code)]
+pub struct SlotSnapshot {
+    pub slots: Vec<InstanceSlot>,
+    pub bindings: Vec<SlotBinding>,
+}
 
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -52,4 +89,8 @@ pub struct LaunchTarget {
     pub instance_count: u32,
     /// 所属应用 profile（微信恒 "wechat"；UI 暂不展示，v1.3+ 供分组/路由）
     pub profile_id: String,
+    /// Windows 持久化槽位 id；macOS / 主程序 / 未关联进程为 None
+    pub slot_id: Option<String>,
+    /// 槽位创建序号（自动命名“实例 N”用）；非槽位行 None
+    pub slot_number: Option<u32>,
 }
