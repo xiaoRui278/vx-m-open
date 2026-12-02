@@ -482,6 +482,57 @@ pub fn delete_slot(app: &tauri::AppHandle, slot_id: &str) -> Result<(), String> 
     with_config(app, |file| delete_slot_at(file, slot_id))
 }
 
+/// 升级首启迁移：v2 临时备注只保留「进程仍存活」的条目转槽位；
+/// 死进程备注是 v2 临时态的历史残留，直接丢弃，
+/// 避免首次打开出现幽灵“已关闭”槽位。已是 v3 的配置原样不动。
+pub fn upgrade_legacy_remarks(
+    app: &tauri::AppHandle,
+    live: &[crate::platform::ProcessIdentity],
+) -> Result<(), String> {
+    with_config(app, |file| upgrade_legacy_remarks_at(file, live))
+}
+
+fn upgrade_legacy_remarks_at(
+    file: &Path,
+    live: &[crate::platform::ProcessIdentity],
+) -> Result<(), String> {
+    let loaded = load_config(file)?;
+    // 已是 v3（或首次运行无文件）：无需处理
+    if !loaded.migrated {
+        return Ok(());
+    }
+    let mut config = loaded.config;
+    let profile = config.wechat_mut();
+    let old_slots = std::mem::take(&mut profile.windows_slots);
+    let mut kept_slots = Vec::new();
+    let mut kept_bindings = Vec::new();
+    for slot in old_slots {
+        let binding = profile
+            .slot_bindings
+            .iter()
+            .find(|b| b.slot_id == slot.id)
+            .cloned();
+        match binding {
+            // 绑定进程仍存活 → 保留槽位与绑定
+            Some(b)
+                if live
+                    .iter()
+                    .any(|i| i.pid == b.pid && i.started_at == b.started_at) =>
+            {
+                kept_slots.push(slot);
+                kept_bindings.push(b);
+            }
+            // 无绑定记录的槽位（非迁移来源）保留
+            None => kept_slots.push(slot),
+            // 绑定进程已死 → v2 历史残留，槽位与绑定一并丢弃
+            Some(_) => {}
+        }
+    }
+    profile.windows_slots = kept_slots;
+    profile.slot_bindings = kept_bindings;
+    write_config(file, &config)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -663,6 +714,40 @@ mod tests {
         assert_eq!(backups.len(), 1);
         let backup = backups[0].path();
         assert_eq!(fs::read_to_string(&backup).unwrap(), "{not json");
+    }
+
+    #[test]
+    fn upgrade_legacy_remarks_drops_dead_processes() {
+        let file = temp_config("upgrade");
+        fs::write(
+            &file,
+            r#"{"schemaVersion":2,"profiles":{"wechat":{"instanceRemarks":[{"pid":1,"startedAt":2,"remark":"旧号"},{"pid":3,"startedAt":4,"remark":"在线号"}]}}}"#,
+        )
+        .unwrap();
+        upgrade_legacy_remarks_at(
+            &file,
+            &[crate::platform::ProcessIdentity {
+                pid: 3,
+                started_at: 4,
+            }],
+        )
+        .unwrap();
+        let config = read_config(&file).unwrap();
+        let wechat = config.wechat().unwrap();
+        assert_eq!(wechat.windows_slots.len(), 1);
+        assert_eq!(wechat.windows_slots[0].name, "在线号");
+        assert_eq!(wechat.slot_bindings[0].pid, 3);
+        // 已是 v3 后再调用不再改动（即使传空存活表）
+        upgrade_legacy_remarks_at(&file, &[]).unwrap();
+        assert_eq!(
+            read_config(&file)
+                .unwrap()
+                .wechat()
+                .unwrap()
+                .windows_slots
+                .len(),
+            1
+        );
     }
 
     #[test]

@@ -360,16 +360,13 @@ fn merge_targets(
     targets
 }
 
-/// 列出主程序（含运行实例数）、持久化槽位与未关联的运行实例
-pub fn launch_targets(
-    w: &WindowsDetect,
-    main_alias: Option<&str>,
-    default_label: &str,
-    slots: &super::SlotSnapshot,
-) -> PlatformResult<Vec<LaunchTarget>> {
-    let info = detect(w)?;
-    let Some(exe) = info.path.clone() else {
-        return Ok(Vec::new());
+/// 扫描当前存活的受管微信主进程（完整 exe 路径匹配 + 排除子进程），按启动时间排序
+fn scan_live_wechat(w: &WindowsDetect) -> Vec<(u32, u64)> {
+    let Ok(info) = detect(w) else {
+        return Vec::new();
+    };
+    let Some(exe) = info.path else {
+        return Vec::new();
     };
     // 只按检测到的完整路径匹配，避免同名进程被误认为微信实例。
     let mut sys = System::new();
@@ -387,11 +384,29 @@ pub fn launch_targets(
             p.exe()
                 .is_some_and(|e: &Path| normalized_path(e) == normalized_path(Path::new(&exe)))
                 // 排除 Chromium 风格子进程（--type=renderer 等）
-                && !p.cmd().iter().any(|a| a.to_string_lossy().starts_with("--type="))
+                && !p
+                    .cmd()
+                    .iter()
+                    .any(|a| a.to_string_lossy().starts_with("--type="))
         })
         .map(|p| (p.pid().as_u32(), p.start_time()))
         .collect();
     live.sort_by_key(|&(_, t)| t);
+    live
+}
+
+/// 列出主程序（含运行实例数）、持久化槽位与未关联的运行实例
+pub fn launch_targets(
+    w: &WindowsDetect,
+    main_alias: Option<&str>,
+    default_label: &str,
+    slots: &super::SlotSnapshot,
+) -> PlatformResult<Vec<LaunchTarget>> {
+    let info = detect(w)?;
+    let Some(exe) = info.path.clone() else {
+        return Ok(Vec::new());
+    };
+    let live = scan_live_wechat(w);
 
     Ok(merge_targets(
         &exe,
@@ -942,25 +957,17 @@ fn identity_of(pid: u32) -> Option<super::ProcessIdentity> {
 
 /// 进程身份是否仍存活：pid + 启动时间 + 受管 exe 路径三重校验
 pub fn process_identity_alive(pid: u32, started_at: u64, w: &WindowsDetect) -> bool {
-    let Ok(info) = detect(w) else { return false };
-    let Some(exe) = info.path else { return false };
-    let mut sys = System::new();
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing()
-            .with_exe(UpdateKind::OnlyIfNotSet)
-            .with_cmd(UpdateKind::OnlyIfNotSet),
-    );
-    sys.process(sysinfo::Pid::from_u32(pid)).is_some_and(|p| {
-        p.start_time() == started_at
-            && p.exe()
-                .is_some_and(|e: &Path| normalized_path(e) == normalized_path(Path::new(&exe)))
-            && !p
-                .cmd()
-                .iter()
-                .any(|a| a.to_string_lossy().starts_with("--type="))
-    })
+    scan_live_wechat(w)
+        .iter()
+        .any(|&(p, s)| p == pid && s == started_at)
+}
+
+/// 当前存活的受管微信进程身份（升级迁移用）
+pub fn live_identities(w: &WindowsDetect) -> Vec<super::ProcessIdentity> {
+    scan_live_wechat(w)
+        .into_iter()
+        .map(|(pid, started_at)| super::ProcessIdentity { pid, started_at })
+        .collect()
 }
 
 fn current_process_start_time(pid: u32) -> Option<u64> {
@@ -1102,6 +1109,10 @@ impl EnginePlatform for WindowsPlatform {
 
     fn process_identity_alive(&self, pid: u32, started_at: u64) -> bool {
         process_identity_alive(pid, started_at, &self.detect)
+    }
+
+    fn live_identities(&self) -> Vec<super::ProcessIdentity> {
+        live_identities(&self.detect)
     }
 
     fn activate(

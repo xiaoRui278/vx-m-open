@@ -19,6 +19,8 @@ pub trait EnginePlatform {
     fn launch(&self, path: &str) -> PlatformResult<Option<super::ProcessIdentity>>;
     /// 进程身份是否仍存活（pid + 启动时间 + 受管 exe 口径）
     fn process_identity_alive(&self, pid: u32, started_at: u64) -> bool;
+    /// 当前存活的受管微信进程身份（升级迁移用）
+    fn live_identities(&self) -> Vec<super::ProcessIdentity>;
     fn activate(&self, path: &str, pid: Option<u32>, started_at: Option<u64>)
         -> PlatformResult<()>;
     fn terminate(&self, pid: u32, started_at: u64) -> PlatformResult<()>;
@@ -75,6 +77,12 @@ pub fn process_identity_alive(pid: u32, started_at: u64) -> bool {
     require(profiles::builtin())
         .map(|p| p.process_identity_alive(pid, started_at))
         .unwrap_or(false)
+}
+
+pub fn live_identities() -> Vec<super::ProcessIdentity> {
+    require(profiles::builtin())
+        .map(|p| p.live_identities())
+        .unwrap_or_default()
 }
 
 pub fn activate(path: &str, pid: Option<u32>, started_at: Option<u64>) -> PlatformResult<()> {

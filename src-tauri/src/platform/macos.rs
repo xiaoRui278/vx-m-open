@@ -1112,6 +1112,21 @@ impl EnginePlatform for MacOsPlatform {
         running.values().any(|&(p, s)| p == pid && s == started_at)
     }
 
+    fn live_identities(&self) -> Vec<super::ProcessIdentity> {
+        let mut sys = System::new();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+        );
+        let mut out: Vec<super::ProcessIdentity> = running_map(&sys, &self.detect)
+            .into_values()
+            .map(|(pid, started_at)| super::ProcessIdentity { pid, started_at })
+            .collect();
+        out.sort_by_key(|i| i.started_at);
+        out
+    }
+
     fn activate(
         &self,
         path: &str,
