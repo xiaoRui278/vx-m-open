@@ -136,6 +136,7 @@ const messages = {
     versionSuffixMac: "（macOS 副本管理）",
     versionSuffixWin: "（Windows 本体多开）",
     github: "GitHub",
+    starsOnGitHub: "GitHub 上的 Star 数",
     website: "官网",
     statementVal: "开源工具，不修改微信本体、不注入、不碰网络协议；非官方第三方工具，与腾讯无关，请遵守微信用户协议",
     statementWinVal:
@@ -292,6 +293,7 @@ const messages = {
     versionSuffixMac: " (macOS copy management)",
     versionSuffixWin: " (Windows multi-instance)",
     github: "GitHub",
+    starsOnGitHub: "Stars on GitHub",
     website: "Website",
     statementVal:
       "Open-source tool. Never modifies WeChat, no injection, no network protocol access; Unofficial third-party tool, not affiliated with Tencent. Please follow the WeChat user agreement.",

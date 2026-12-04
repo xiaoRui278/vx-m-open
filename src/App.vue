@@ -109,6 +109,18 @@ const platformFoot = computed(
       <div class="sidebar-foot">
         <span>{{ platformFoot }}</span>
         <button
+          v-if="store.starsText"
+          class="star-pill"
+          type="button"
+          :title="t('starsOnGitHub')"
+          :aria-label="t('starsOnGitHub')"
+          @click="openGitHub"
+        >
+          <span aria-hidden="true" v-html="icons.github"></span>
+          {{ store.starsText }}
+        </button>
+        <button
+          v-else
           class="gh-btn"
           type="button"
           :title="t('github')"

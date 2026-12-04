@@ -36,11 +36,19 @@ export const useAppStore = defineStore("app", {
     updateNotes: "",
     updateViaUpdater: false,
     profileStatus: {} as Record<string, RemoteProfileStatus>,
+    stars: null as number | null,
   }),
   getters: {
     /** 微信的远程兼容状态；无清单/解析失败/条目不适用 = ok（与 v1.2 行为一致） */
     wechatStatus(state): RemoteProfileStatus {
       return state.profileStatus["wechat"] ?? { status: "ok", message: null };
+    },
+    /** 侧边栏 star 徽章文案：110.9K / 987；未取到（失败或限流）为空 → 隐藏徽章回退图标 */
+    starsText(state): string {
+      const n = state.stars;
+      if (n === null) return "";
+      if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}K`;
+      return String(n);
     },
   },
   actions: {
@@ -144,6 +152,21 @@ export const useAppStore = defineStore("app", {
       }
       await this.checkUpdate();
     },
+    /** 拉取仓库 star 数（GitHub API 匿名请求，60 次/小时/IP 限流）；失败静默，徽章隐藏回退图标 */
+    async fetchStars() {
+      try {
+        const data = (await fetchJsonWithTimeout(
+          `${GITHUB_URL.replace("github.com", "api.github.com/repos")}`,
+          { headers: { Accept: "application/vnd.github+json" } },
+          CHECK_TIMEOUT_MS,
+        )) as { stargazers_count?: number };
+        if (typeof data.stargazers_count === "number") {
+          this.stars = data.stargazers_count;
+        }
+      } catch {
+        /* 限流、离线或响应异常：保持 null，侧边栏回退为普通 GitHub 图标 */
+      }
+    },
     /** 返回 "ok"（已是最新）/ "new"（有新版）/ "fail"（网络检查失败）。
      *  判断层保持现状：官网 latest.json 优先、GitHub 兜底（顺带匿名统计）。
      *  下载层（updater 通道）只在用户点「立即更新」时才连，见 updateNow。 */
@@ -202,6 +225,7 @@ export const useAppStore = defineStore("app", {
       void this.refreshAll();
       void this.initVersion();
       void this.refreshManifest();
+      void this.fetchStars();
       if (pollTimer) clearInterval(pollTimer);
       pollTimer = setInterval(() => {
         // 窗口不可见时暂停轮询（Tauri 最小化/完全遮挡时 webview 不可见；部分环境可能始终 visible，仅优化失效无副作用）
