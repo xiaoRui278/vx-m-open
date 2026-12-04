@@ -175,6 +175,17 @@ const messages = {
     rebuiltAll: "已重建 {n} 个副本",
     opFailed: "操作失败",
     winNoCopy: "Windows 端不支持副本操作",
+
+    // 首次使用风险确认
+    consentTitle: "使用须知与风险确认",
+    consentRisk:
+      "微信官方公告（2026-12-03）已明确将「账号多开」列为平台禁止行为，并依托技术识别机制开展专项清理。使用本工具多开微信可能触发风控，导致功能受限或封号，相关风险由你本人承担。",
+    consentNature:
+      "本工具为独立开源软件，与腾讯 / 微信无关；不修改微信本体、不注入、不接触登录凭证与聊天数据。",
+    consentUsage:
+      "请勿将本工具用于群控、批量营销、骚扰等违规用途；请遵守所在地区法律法规及微信用户协议。",
+    consentMore: "查看完整免责声明",
+    consentAccept: "我已知悉，同意并继续",
   },
   en: {
     navInstances: "Instances",
@@ -318,6 +329,16 @@ const messages = {
     rebuiltAll: "Rebuilt {n} copies",
     opFailed: "Operation failed",
     winNoCopy: "Copy operations are not supported on Windows",
+
+    consentTitle: "Notice & Risk Acknowledgement",
+    consentRisk:
+      "WeChat's official notice (2026-12-03) explicitly lists multi-instance account use as a prohibited behavior and runs targeted enforcement via technical detection. Using this tool may trigger risk control and result in account restrictions or bans, entirely at your own risk.",
+    consentNature:
+      "This tool is an independent open-source project, not affiliated with Tencent / WeChat. It never modifies WeChat itself, performs no injection, and never touches login credentials or chat data.",
+    consentUsage:
+      "Do not use this tool for group control, bulk marketing, harassment or any other prohibited purposes. Comply with local laws and the WeChat user agreement.",
+    consentMore: "Read the full disclaimer",
+    consentAccept: "I acknowledge and agree",
   },
 } as const;
 

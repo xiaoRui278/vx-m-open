@@ -863,6 +863,48 @@ button:disabled { cursor: not-allowed; }
 
 .dialog-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 18px; }
 
+/* ---- 首次使用风险确认弹框 ---- */
+.consent-dialog { width: 460px; }
+
+.dialog-list {
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 9px;
+}
+
+.dialog-list li {
+  position: relative;
+  padding-left: 18px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--text-2);
+}
+
+.dialog-list li::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 8px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--warn-text);
+}
+
+.dialog-link {
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.dialog-link:hover { text-decoration: underline; }
+
 /* ---- 进度弹框 ---- */
 .progress-dialog { width: 380px; }
 

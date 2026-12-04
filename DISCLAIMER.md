@@ -1,6 +1,6 @@
 # 免责声明 / Disclaimer
 
-**最后更新：2026 年 11 月**
+**最后更新：2026 年 12 月**
 
 请在使用 vx-m-open（以下简称「本软件」）之前仔细阅读本声明。下载、安装或使用本软件，即表示你已阅读、理解并同意接受以下全部条款。若不同意，请勿使用本软件。
 
@@ -25,6 +25,7 @@
 
 **你理解并同意，使用本软件的风险由你本人完全承担。** 特别包括但不限于：
 
+- **平台公告风险**：微信安全中心于 **2026 年 12 月 3 日**发布《针对在微信使用"外挂"行为的打击公告》，**明确将「账号多开」列为平台禁止行为**（禁止范围还包括自动回复、批量管理聊天记录、批量添加好友、虚拟定位、自动发布朋友圈等），并表示将依托技术识别机制并结合用户举报对相关账号持续开展专项清理、按违规程度分级处置。使用本软件多开微信属于上述公告所列禁止行为，**可能触发平台风控**。
 - **账号风险**：多开行为可能触发目标应用的风控机制，可能导致账号被限制登录、功能受限、封号或其他处理。本软件**不保证、也无意规避**任何风控或安全检测。
 - **兼容性风险**：目标应用的版本更新可能使本软件的多开机制失效、行为异常或导致副本数据不可用。开发者会尽力跟进适配，但**不承诺适配时效或适配成功**。
 - **数据风险**：副本数据的完整性、可用性由使用者自行负责。在进行重建、删除等操作前，建议自行备份重要数据。
@@ -62,7 +63,7 @@
 
 This software is an **independent open-source tool** and is **not affiliated with, endorsed by, or supported by Tencent or the WeChat team**. All trademarks belong to their respective owners.
 
-Use of this software is **entirely at your own risk**. It is provided **"AS IS" without warranty of any kind**. The developer makes **no guarantee** that multi-instance functionality will continue to work after target-app updates, and **does not guarantee** that your account will not be restricted or banned by the target application's risk-control systems.
+Use of this software is **entirely at your own risk**. **WeChat's official notice (2026-12-03) explicitly lists multi-instance account use ("账号多开") as a prohibited platform behavior**, with targeted enforcement and tiered account penalties. Using this software may trigger WeChat's risk-control systems. It is provided **"AS IS" without warranty of any kind**. The developer makes **no guarantee** that multi-instance functionality will continue to work after target-app updates, and **does not guarantee** that your account will not be restricted or banned by the target application's risk-control systems.
 
 This software does **not** modify the target application's own files, and does **not** read, store, or upload any chat records, credentials, or user data.
 
