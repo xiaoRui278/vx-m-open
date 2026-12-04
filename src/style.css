@@ -422,15 +422,45 @@ button:disabled { cursor: not-allowed; }
   margin: 12px 24px 0;
   padding: 9px 14px;
   border-radius: var(--radius-ctl);
-  background: var(--accent-weak);
-  color: var(--accent-text);
+  /* 实色横幅：唯一例外于淡色提示条家族（design.md「更新横幅」条） */
+  background: var(--accent);
+  color: #fff;
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
 }
 
 .update-strip svg { width: 15px; height: 15px; flex: none; }
 
-.update-strip .btn { margin-left: auto; height: 26px; font-size: 12px; }
+.update-strip .btn {
+  margin-left: auto;
+  height: 26px;
+  font-size: 12px;
+  /* 反白动作按钮：白底 accent 字 */
+  background: #fff;
+  border-color: transparent;
+  color: var(--accent-text);
+}
+
+.update-strip .btn:hover:not(:disabled) { background: var(--accent-weak); }
+
+/* 下载进度内联（v1.5） */
+.update-progress {
+  flex: 1;
+  min-width: 90px;
+  max-width: 260px;
+  height: 4px;
+  border-radius: var(--radius-full);
+  background: rgba(255, 255, 255, 0.3);
+  overflow: hidden;
+}
+
+.update-progress > div {
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: #fff;
+  transform-origin: left center;
+  transition: transform var(--dur-fast) var(--ease-out);
+}
 
 .update-strip .dismiss {
   border: none;
@@ -442,7 +472,10 @@ button:disabled { cursor: not-allowed; }
   border-radius: var(--radius-chip);
 }
 
-.update-strip .dismiss:hover { background: var(--caption-hover); }
+.update-strip .dismiss:hover { background: rgba(255, 255, 255, 0.25); }
+
+/* 兼容状态缓存过期弱提示（设置页） */
+.remote-stale { margin-left: 8px; color: var(--warn-text); }
 .update-strip .dismiss svg { width: 12px; height: 12px; }
 
 /* ---- 按钮 ---- */

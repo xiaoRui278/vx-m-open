@@ -5,6 +5,7 @@
 
 use crate::config;
 use crate::platform::{provider, LaunchTarget, WeChatInfo};
+use crate::remote::{self, GateAction, RemoteStatusSnapshot};
 use tauri::async_runtime::spawn_blocking;
 use tauri::{AppHandle, Emitter};
 
@@ -26,6 +27,18 @@ pub async fn detect_wechat() -> Result<WeChatInfo, String> {
 }
 
 #[tauri::command]
+pub async fn check_remote_status(app: AppHandle) -> Result<RemoteStatusSnapshot, String> {
+    use tauri::Manager;
+    let version = app.package_info().version.to_string();
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("获取配置目录失败：{e}"))?;
+    let cache_file = dir.join("status-cache.json");
+    Ok(remote::refresh_status(&version, &cache_file).await)
+}
+
+#[tauri::command]
 pub async fn list_launch_targets(app: AppHandle) -> Result<Vec<LaunchTarget>, String> {
     let alias = config::main_alias(&app).ok().flatten();
     let slots = config::slot_snapshot(&app)?;
@@ -39,6 +52,8 @@ pub async fn launch_instance(
     slot_id: Option<String>,
     name: Option<String>,
 ) -> Result<(), String> {
+    // 启动新窗口属新建类操作：broken/disabled 后端强制拒绝
+    remote::gate("wechat", GateAction::Create)?;
     let identity = run_blocking(move || provider::launch(&path)).await?;
     let Some(identity) = identity else {
         return Ok(());
@@ -69,16 +84,19 @@ pub async fn activate_instance(
     pid: Option<u32>,
     started_at: Option<u64>,
 ) -> Result<(), String> {
+    remote::gate("wechat", GateAction::Manage)?;
     run_blocking(move || provider::activate(&path, pid, started_at)).await
 }
 
 #[tauri::command]
 pub async fn terminate_instance(pid: u32, started_at: u64) -> Result<(), String> {
+    remote::gate("wechat", GateAction::Manage)?;
     run_blocking(move || provider::terminate(pid, started_at)).await
 }
 
 #[tauri::command]
 pub async fn generate_copy(app: AppHandle, name: String) -> Result<(), String> {
+    remote::gate("wechat", GateAction::Create)?;
     // 分步进度：克隆/改 Bundle ID/重签名 各完成一步即 emit，
     // 前端监听 copy-progress 事件逐步点亮步骤与推进进度条
     run_blocking(move || {
@@ -96,6 +114,7 @@ pub async fn generate_copy(app: AppHandle, name: String) -> Result<(), String> {
 /// （payload: { done, total, label }），单个失败不中断整体。
 #[tauri::command]
 pub async fn rebuild_all(app: AppHandle) -> Result<u32, String> {
+    remote::gate("wechat", GateAction::Manage)?;
     let alias = config::main_alias(&app).ok().flatten();
     let slots = config::slot_snapshot(&app)?;
     run_blocking(move || {
@@ -244,16 +263,19 @@ mod tests {
 
 #[tauri::command]
 pub async fn rename_copy(path: String, new_name: String) -> Result<(), String> {
+    remote::gate("wechat", GateAction::Manage)?;
     run_blocking(move || provider::rename(&path, &new_name)).await
 }
 
 #[tauri::command]
 pub async fn delete_copy(path: String) -> Result<(), String> {
+    remote::gate("wechat", GateAction::Manage)?;
     run_blocking(move || provider::delete(&path)).await
 }
 
 #[tauri::command]
 pub async fn rebuild_copy(path: String) -> Result<(), String> {
+    remote::gate("wechat", GateAction::Manage)?;
     run_blocking(move || provider::rebuild(&path)).await
 }
 

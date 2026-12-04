@@ -135,12 +135,25 @@ const platformFoot = computed(
     <main class="app-main">
       <div v-if="store.updateAvailable && !updateDismissed" class="update-strip">
         <span aria-hidden="true" v-html="icons.alert"></span>
-        <span class="head-fill">{{ t("updateBanner", { version: store.updateVersion }) }}</span>
-        <button v-if="store.updateViaUpdater" class="btn sm" :disabled="updating || store.busy" @click="updateNow">
-          {{ t("updateInstallNow") }}
-        </button>
-        <button v-else class="btn sm" @click="openReleasePage">{{ t("updateDownload") }}</button>
-        <button class="dismiss" :aria-label="t('cancel')" @click="updateDismissed = true" v-html="icons.x"></button>
+        <!-- 下载中：横幅内联进度（v1.5），不可关闭；否则展示版本提示与动作按钮 -->
+        <template v-if="store.updateProgress !== null">
+          <span>{{
+            store.updateProgress >= 0
+              ? t("updateDownloading", { percent: store.updateProgress })
+              : t("updateDownloadingUnknown")
+          }}</span>
+          <div v-if="store.updateProgress >= 0" class="update-progress">
+            <div :style="{ transform: `scaleX(${Math.max(store.updateProgress, 4) / 100})` }"></div>
+          </div>
+        </template>
+        <template v-else>
+          <span class="head-fill">{{ t("updateBanner", { version: store.updateVersion }) }}</span>
+          <button v-if="store.updateViaUpdater" class="btn sm" :disabled="updating || store.busy" @click="updateNow">
+            {{ t("updateInstallNow") }}
+          </button>
+          <button v-else class="btn sm" @click="openReleasePage">{{ t("updateDownload") }}</button>
+        </template>
+        <button v-if="store.updateProgress === null" class="dismiss" :aria-label="t('cancel')" @click="updateDismissed = true" v-html="icons.x"></button>
       </div>
       <component :is="views[active]" />
     </main>

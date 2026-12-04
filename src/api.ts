@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { LaunchTarget, WeChatInfo } from "./types";
+import type { LaunchTarget, RemoteStatusSnapshot, WeChatInfo } from "./types";
 import { isWindows } from "./platform";
 
 /* —— 浏览器预览夹具（pnpm dev 用普通浏览器直接查看 UI；Tauri 内零影响）—— */
@@ -141,6 +141,13 @@ async function previewInvoke<T>(cmd: string): Promise<T> {
       return (isWindows ? MOCK_WIN_TARGETS : MOCK_TARGETS_MAC) as T;
     case "rebuild_all":
       return 2 as T;
+    case "check_remote_status":
+      return {
+        statuses: {},
+        source: "default",
+        fetchedAt: null,
+        stale: false,
+      } as T;
     default:
       return undefined as T;
   }
@@ -151,6 +158,9 @@ const call = inTauri
   : (((cmd: string) => previewInvoke(cmd)) as unknown as typeof invoke);
 
 export const detectWechat = () => call<WeChatInfo>("detect_wechat");
+
+export const checkRemoteStatus = () =>
+  call<RemoteStatusSnapshot>("check_remote_status");
 
 export const listLaunchTargets = () => call<LaunchTarget[]>("list_launch_targets");
 

@@ -23,6 +23,8 @@ url = "2"
 sysinfo = "0.35"
 plist = "1"
 trash = "5"
+minisign-verify = "0.3.0"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

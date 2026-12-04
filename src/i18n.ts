@@ -168,7 +168,11 @@ const messages = {
     remoteDegraded: "微信兼容性降级：当前版本可能存在已知问题，功能仍可使用",
     remoteBroken: "当前微信版本与多开机制不兼容，已暂停新建实例，已有实例不受影响",
     remoteDisabled: "微信多开暂时不可用，操作入口已隐藏；已运行实例仍可激活和关闭",
-    manifestSource: "来源：远程兼容清单",
+    remoteStatusKey: "兼容状态",
+    remoteSourceFresh: "已同步远程清单",
+    remoteSourceCache: "来自 {date} 的缓存",
+    remoteSourceDefault: "尚未同步，使用内置默认",
+    remoteStale: "缓存已超过 7 天，建议联网刷新",
 
     // Toast / 状态（仅异步长任务完成与错误；可见结果静默——见 design.md）
     copyCreated: "副本「{name}」创建成功",
@@ -324,7 +328,11 @@ const messages = {
     remoteDegraded: "WeChat compatibility degraded: known issues on this version, features remain usable",
     remoteBroken: "This WeChat version is incompatible with the multi-instance mechanism. Creating new instances is paused; existing ones are unaffected",
     remoteDisabled: "Multi-instance is temporarily unavailable; actions are hidden. Running instances can still be activated or closed",
-    manifestSource: "Source: remote compatibility manifest",
+    remoteStatusKey: "Compatibility Status",
+    remoteSourceFresh: "Synced from remote manifest",
+    remoteSourceCache: "Cached from {date}",
+    remoteSourceDefault: "Not synced yet; using built-in defaults",
+    remoteStale: "Cache older than 7 days; refresh when online",
 
     copyCreated: "Copy \"{name}\" created",
     rebuilt: "Copy rebuilt to the new version, no re-login needed",
