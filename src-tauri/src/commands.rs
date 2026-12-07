@@ -6,6 +6,7 @@
 use crate::config;
 use crate::platform::{provider, LaunchTarget, WeChatInfo};
 use crate::remote::{self, GateAction, RemoteStatusSnapshot};
+use serde::Serialize;
 use tauri::async_runtime::spawn_blocking;
 use tauri::{AppHandle, Emitter};
 
@@ -21,10 +22,19 @@ where
     }
 }
 
+/// Profile id 白名单校验：未知 id 直接拒绝（所有含 profile 语义命令的公共入口）
+fn ensure_profile(profile_id: &str) -> Result<(), String> {
+    if crate::profiles::registry::get(profile_id).is_some() {
+        Ok(())
+    } else {
+        Err(format!("未知应用（{profile_id}）"))
+    }
+}
+
 #[tauri::command]
-pub async fn detect_wechat() -> Result<WeChatInfo, String> {
-    // TODO(v1.6 Task 6): 换命令 profileId 参数
-    run_blocking(|| provider::detect("wechat")).await
+pub async fn detect_profile(profile_id: String) -> Result<WeChatInfo, String> {
+    ensure_profile(&profile_id)?;
+    run_blocking(move || provider::detect(&profile_id)).await
 }
 
 #[tauri::command]
@@ -39,28 +49,56 @@ pub async fn check_remote_status(app: AppHandle) -> Result<RemoteStatusSnapshot,
     Ok(remote::refresh_status(&version, &cache_file).await)
 }
 
+/// 单个 Profile 的启动目标列表（附 Profile 元信息，前端按 capabilities 渲染按钮）
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileTargets {
+    pub profile_id: String,
+    pub profile_name_zh: String,
+    pub profile_name_en: String,
+    pub capabilities: crate::profiles::schema::Capabilities,
+    pub targets: Vec<LaunchTarget>,
+}
+
 #[tauri::command]
-pub async fn list_launch_targets(app: AppHandle) -> Result<Vec<LaunchTarget>, String> {
+pub async fn list_launch_targets(
+    app: AppHandle,
+    profile_id: String,
+) -> Result<ProfileTargets, String> {
+    ensure_profile(&profile_id)?;
+    let profile = crate::profiles::registry::get(&profile_id)
+        .ok_or_else(|| format!("未知应用（{profile_id}）"))?;
     let alias = config::main_alias(&app).ok().flatten();
     let slots = config::slot_snapshot(&app)?;
-    // TODO(v1.6 Task 6): 换命令 profileId 参数
-    run_blocking(move || provider::launch_targets("wechat", alias.as_deref(), &slots)).await
+    run_blocking(move || {
+        let targets = provider::launch_targets(&profile_id, alias.as_deref(), &slots)?;
+        Ok(ProfileTargets {
+            profile_id: profile.id.clone(),
+            profile_name_zh: profile.name.zh.clone(),
+            profile_name_en: profile.name.en.clone(),
+            capabilities: profile.capabilities,
+            targets,
+        })
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn launch_instance(
     app: AppHandle,
+    profile_id: String,
     path: String,
     slot_id: Option<String>,
     name: Option<String>,
 ) -> Result<(), String> {
+    ensure_profile(&profile_id)?;
     // 启动新窗口属新建类操作：broken/disabled 后端强制拒绝
-    remote::gate("wechat", GateAction::Create)?;
-    // TODO(v1.6 Task 6): 换命令 profileId 参数
-    let identity = run_blocking(move || provider::launch("wechat", &path)).await?;
+    remote::gate(&profile_id, GateAction::Create)?;
+    let identity = run_blocking(move || provider::launch(&profile_id, &path)).await?;
     let Some(identity) = identity else {
         return Ok(());
     };
+    // TODO(v1.6 Task 7): 槽位写入按 profile 分区（当前仍是单应用口径）
     match slot_id {
         Some(slot_id) => config::bind_slot(
             &app,
@@ -83,30 +121,35 @@ pub async fn launch_instance(
 
 #[tauri::command]
 pub async fn activate_instance(
+    profile_id: String,
     path: String,
     pid: Option<u32>,
     started_at: Option<u64>,
 ) -> Result<(), String> {
-    remote::gate("wechat", GateAction::Manage)?;
-    // TODO(v1.6 Task 6): 换命令 profileId 参数
-    run_blocking(move || provider::activate("wechat", &path, pid, started_at)).await
+    ensure_profile(&profile_id)?;
+    remote::gate(&profile_id, GateAction::Manage)?;
+    run_blocking(move || provider::activate(&profile_id, &path, pid, started_at)).await
 }
 
 #[tauri::command]
-pub async fn terminate_instance(pid: u32, started_at: u64) -> Result<(), String> {
-    remote::gate("wechat", GateAction::Manage)?;
-    // TODO(v1.6 Task 6): 换命令 profileId 参数
-    run_blocking(move || provider::terminate("wechat", pid, started_at)).await
+pub async fn terminate_instance(
+    profile_id: String,
+    pid: u32,
+    started_at: u64,
+) -> Result<(), String> {
+    ensure_profile(&profile_id)?;
+    remote::gate(&profile_id, GateAction::Manage)?;
+    run_blocking(move || provider::terminate(&profile_id, pid, started_at)).await
 }
 
 #[tauri::command]
-pub async fn generate_copy(app: AppHandle, name: String) -> Result<(), String> {
-    remote::gate("wechat", GateAction::Create)?;
+pub async fn generate_copy(app: AppHandle, profile_id: String, name: String) -> Result<(), String> {
+    ensure_profile(&profile_id)?;
+    remote::gate(&profile_id, GateAction::Create)?;
     // 分步进度：克隆/改 Bundle ID/重签名 各完成一步即 emit，
     // 前端监听 copy-progress 事件逐步点亮步骤与推进进度条
     run_blocking(move || {
-        // TODO(v1.6 Task 6): 换命令 profileId 参数
-        provider::generate_with_progress("wechat", &name, &|step| {
+        provider::generate_with_progress(&profile_id, &name, &|step| {
             let _ = app.emit(
                 "copy-progress",
                 serde_json::json!({ "step": step, "name": name }),
@@ -119,14 +162,14 @@ pub async fn generate_copy(app: AppHandle, name: String) -> Result<(), String> {
 /// 顺序重建所有版本落后的副本，逐个 emit rebuild-all-progress
 /// （payload: { done, total, label }），单个失败不中断整体。
 #[tauri::command]
-pub async fn rebuild_all(app: AppHandle) -> Result<u32, String> {
-    remote::gate("wechat", GateAction::Manage)?;
+pub async fn rebuild_all(app: AppHandle, profile_id: String) -> Result<u32, String> {
+    ensure_profile(&profile_id)?;
+    remote::gate(&profile_id, GateAction::Manage)?;
     let alias = config::main_alias(&app).ok().flatten();
     let slots = config::slot_snapshot(&app)?;
     run_blocking(move || {
-        // TODO(v1.6 Task 6): 换命令 profileId 参数
         let targets: Vec<LaunchTarget> =
-            provider::launch_targets("wechat", alias.as_deref(), &slots)?;
+            provider::launch_targets(&profile_id, alias.as_deref(), &slots)?;
         let outdated: Vec<LaunchTarget> = targets
             .into_iter()
             .filter(|t| !t.is_main && t.outdated && !t.running)
@@ -137,7 +180,7 @@ pub async fn rebuild_all(app: AppHandle) -> Result<u32, String> {
         }
         let mut failures: Vec<String> = Vec::new();
         for (i, t) in outdated.iter().enumerate() {
-            if let Err(e) = provider::rebuild("wechat", &t.path) {
+            if let Err(e) = provider::rebuild(&profile_id, &t.path) {
                 failures.push(format!("「{}」：{e}", t.label));
             }
             let _ = app.emit(
@@ -270,67 +313,95 @@ mod tests {
 }
 
 #[tauri::command]
-pub async fn rename_copy(path: String, new_name: String) -> Result<(), String> {
-    remote::gate("wechat", GateAction::Manage)?;
-    // TODO(v1.6 Task 6): 换命令 profileId 参数
-    run_blocking(move || provider::rename("wechat", &path, &new_name)).await
+pub async fn rename_copy(profile_id: String, path: String, new_name: String) -> Result<(), String> {
+    ensure_profile(&profile_id)?;
+    remote::gate(&profile_id, GateAction::Manage)?;
+    run_blocking(move || provider::rename(&profile_id, &path, &new_name)).await
 }
 
 #[tauri::command]
-pub async fn delete_copy(path: String) -> Result<(), String> {
-    remote::gate("wechat", GateAction::Manage)?;
-    // TODO(v1.6 Task 6): 换命令 profileId 参数
-    run_blocking(move || provider::delete("wechat", &path)).await
+pub async fn delete_copy(profile_id: String, path: String) -> Result<(), String> {
+    ensure_profile(&profile_id)?;
+    remote::gate(&profile_id, GateAction::Manage)?;
+    run_blocking(move || provider::delete(&profile_id, &path)).await
 }
 
 #[tauri::command]
-pub async fn rebuild_copy(path: String) -> Result<(), String> {
-    remote::gate("wechat", GateAction::Manage)?;
-    // TODO(v1.6 Task 6): 换命令 profileId 参数
-    run_blocking(move || provider::rebuild("wechat", &path)).await
+pub async fn rebuild_copy(profile_id: String, path: String) -> Result<(), String> {
+    ensure_profile(&profile_id)?;
+    remote::gate(&profile_id, GateAction::Manage)?;
+    run_blocking(move || provider::rebuild(&profile_id, &path)).await
 }
 
 #[tauri::command]
-pub async fn set_main_alias(app: AppHandle, name: String) -> Result<(), String> {
+pub async fn set_main_alias(
+    app: AppHandle,
+    profile_id: String,
+    name: String,
+) -> Result<(), String> {
+    ensure_profile(&profile_id)?;
+    // TODO(v1.6 Task 7): 备注写入按 profile 分区（当前仍是单应用口径）
     run_blocking(move || config::set_main_alias(&app, &name)).await
 }
 
 #[tauri::command]
 pub async fn rename_instance_slot(
     app: AppHandle,
+    profile_id: String,
     slot_id: String,
     name: String,
 ) -> Result<(), String> {
+    ensure_profile(&profile_id)?;
+    // TODO(v1.6 Task 7): 槽位写入按 profile 分区（当前仍是单应用口径）
     // 配置操作是短临界区，直接在当前 async 上下文执行，不进 spawn_blocking
     config::rename_slot(&app, &slot_id, &name)
 }
 
 #[tauri::command]
-pub async fn delete_instance_slot(app: AppHandle, slot_id: String) -> Result<(), String> {
+pub async fn delete_instance_slot(
+    app: AppHandle,
+    profile_id: String,
+    slot_id: String,
+) -> Result<(), String> {
+    ensure_profile(&profile_id)?;
     let snapshot = config::slot_snapshot(&app)?;
     if let Some(binding) = snapshot.bindings.iter().find(|b| b.slot_id == slot_id) {
         let (pid, started_at) = (binding.pid, binding.started_at);
-        // TODO(v1.6 Task 6): 换命令 profileId 参数
         let alive = run_blocking(move || {
-            Ok::<bool, String>(provider::process_identity_alive("wechat", pid, started_at))
+            Ok::<bool, String>(provider::process_identity_alive(
+                &profile_id,
+                pid,
+                started_at,
+            ))
         })
         .await?;
         if alive {
             return Err("请先关闭该实例，再删除槽位".into());
         }
     }
+    // TODO(v1.6 Task 7): 槽位删除按 profile 分区（当前仍是单应用口径）
     config::delete_slot(&app, &slot_id)
 }
 
 #[tauri::command]
-pub async fn adopt_instance(app: AppHandle, pid: u32, started_at: u64) -> Result<(), String> {
-    // TODO(v1.6 Task 6): 换命令 profileId 参数
+pub async fn adopt_instance(
+    app: AppHandle,
+    profile_id: String,
+    pid: u32,
+    started_at: u64,
+) -> Result<(), String> {
+    ensure_profile(&profile_id)?;
     let alive = run_blocking(move || {
-        Ok::<bool, String>(provider::process_identity_alive("wechat", pid, started_at))
+        Ok::<bool, String>(provider::process_identity_alive(
+            &profile_id,
+            pid,
+            started_at,
+        ))
     })
     .await?;
     if !alive {
         return Err("进程已退出或不属于受管理的微信实例".into());
     }
+    // TODO(v1.6 Task 7): 槽位写入按 profile 分区（当前仍是单应用口径）
     config::create_slot_with_binding(&app, "", pid, started_at).map(|_| ())
 }
