@@ -1128,9 +1128,9 @@ impl EnginePlatform for MacOsPlatform {
     }
 
     /// pid 是否属于本 profile 管辖：可执行路径以 detect.executableSuffix
-    /// （"/Contents/MacOS/<exe>"）结尾，与 running_map / 进程身份校验同口径。
-    /// 注意不能用 .app 目录名匹配——副本改名后 .app 名不再是 appNames 之一，
-    /// 但 bundle 内可执行文件名保持不变，仍是本 profile 管辖。
+    /// （"/Contents/MacOS/<exe>"）结尾，与进程身份校验同口径
+    /// （copy 模型副本改名后 .app 名不再是 appNames 之一，但 bundle 内
+    /// 可执行文件名保持不变，仍是本 profile 管辖）。
     /// 进程已退出 / 枚举失败时 sysinfo 返回 None → 保守 false
     fn owns_process(&self, pid: u32) -> bool {
         let target = sysinfo::Pid::from_u32(pid);
@@ -1143,9 +1143,21 @@ impl EnginePlatform for MacOsPlatform {
         sys.process(target)
             .and_then(|p| p.exe())
             .is_some_and(|exe| {
-                let exe = exe.to_string_lossy();
-                exe.contains("/Contents/MacOS/") && exe.ends_with(&self.detect.executable_suffix)
+                exe.to_string_lossy()
+                    .ends_with(&self.detect.executable_suffix)
             })
+    }
+
+    /// 存在性判定：进程仍在进程表即 true（不校验归属）
+    fn process_exists(&self, pid: u32) -> bool {
+        let target = sysinfo::Pid::from_u32(pid);
+        let mut sys = System::new();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[target]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        sys.process(target).is_some()
     }
 
     fn activate(
