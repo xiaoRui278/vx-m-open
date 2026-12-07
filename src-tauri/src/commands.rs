@@ -392,7 +392,7 @@ pub async fn adopt_instance(
     pid: u32,
     started_at: u64,
 ) -> Result<(), String> {
-    ensure_profile(&profile_id)?;
+    let profile = ensure_profile(&profile_id)?;
     let config_profile_id = profile_id.clone();
     let alive = run_blocking(move || {
         Ok::<bool, String>(provider::process_identity_alive(
@@ -403,7 +403,8 @@ pub async fn adopt_instance(
     })
     .await?;
     if !alive {
-        return Err("进程已退出或不属于受管理的微信实例".into());
+        // 本命令是多应用入口：报错按目标 profile 名走，不写死「微信」
+        return Err(format!("进程已退出或不属于受管理的{}实例", profile.name.zh));
     }
     // 槽位写入按 profile 分区（存量数据已归属 wechat，见 config 模块注释）
     config::create_slot_with_binding(&app, &config_profile_id, "", pid, started_at).map(|_| ())

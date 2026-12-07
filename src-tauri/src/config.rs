@@ -56,14 +56,14 @@ impl ConfigFile {
         }
     }
 
-    /// 读语义：按 profileId 取分区，不存在返回 Err（调用方按空数据兜底）
-    fn profile(&self, profile_id: &str) -> Result<&ProfileConfig, String> {
-        self.profiles
-            .get(profile_id)
-            .ok_or_else(|| format!("应用分区不存在（{profile_id}）"))
+    /// 读语义：按 profileId 取分区；不存在返回 None（缺失是正常态，如首次运行，
+    /// 调用方按空数据兜底，不作为内部错误串透传 UI）
+    fn profile(&self, profile_id: &str) -> Option<&ProfileConfig> {
+        self.profiles.get(profile_id)
     }
 
-    /// 写语义：按 profileId 取分区，不存在则插入空分区
+    /// 写语义：按 profileId 取分区，不存在则插入空分区。
+    /// 契约：profile_id 必须是已注册 id，本层不校验（白名单在 commands 层 ensure_profile）
     fn profile_mut(&mut self, profile_id: &str) -> &mut ProfileConfig {
         self.profiles.entry(profile_id.to_string()).or_default()
     }
@@ -319,7 +319,6 @@ pub fn main_alias(app: &tauri::AppHandle, profile_id: &str) -> Result<Option<Str
         // 备注：读取侧一并过滤（写入侧已拒绝该值）
         Ok(config
             .profile(profile_id)
-            .ok()
             .and_then(|p| p.main_alias.clone())
             .filter(|s| !s.trim().is_empty() && !s.trim().eq_ignore_ascii_case("WeChat")))
     })
@@ -408,10 +407,15 @@ fn bind_slot_at(
     name: Option<&str>,
 ) -> Result<(), String> {
     let mut config = read_config(file)?;
-    let profile = config.profile_mut(profile_id);
-    if !profile.windows_slots.iter().any(|s| s.id == slot_id) {
-        return Err("实例槽位不存在".into());
-    }
+    // 归属校验：目标槽位必须存在于该 profile 分区；分区缺失等同槽位不存在
+    // （读侧 get_mut 不插空分区，失败路径不残留无主空分区）
+    let Some(profile) = config
+        .profiles
+        .get_mut(profile_id)
+        .filter(|p| p.windows_slots.iter().any(|s| s.id == slot_id))
+    else {
+        return Err(format!("实例槽位不存在（{slot_id}）"));
+    };
     if let Some(name) = name {
         let name = validate_slot_name(name)?;
         if !name.is_empty() {
@@ -435,13 +439,13 @@ fn bind_slot_at(
 fn rename_slot_at(file: &Path, profile_id: &str, slot_id: &str, name: &str) -> Result<(), String> {
     let name = validate_slot_name(name)?;
     let mut config = read_config(file)?;
-    // 槽位归属校验：只在目标 profile 分区内查找，跨应用槽位报「不存在」
+    // 槽位归属校验：只在目标 profile 分区内查找，跨应用槽位报「不存在」；
+    // 分区缺失等同槽位不存在（读侧 get_mut 不插空分区）
     let slot = config
-        .profile_mut(profile_id)
-        .windows_slots
-        .iter_mut()
-        .find(|s| s.id == slot_id)
-        .ok_or_else(|| "实例槽位不存在".to_string())?;
+        .profiles
+        .get_mut(profile_id)
+        .and_then(|p| p.windows_slots.iter_mut().find(|s| s.id == slot_id))
+        .ok_or_else(|| format!("实例槽位不存在（{slot_id}）"))?;
     slot.name = name;
     write_config(file, &config)
 }
@@ -449,12 +453,16 @@ fn rename_slot_at(file: &Path, profile_id: &str, slot_id: &str, name: &str) -> R
 /// 调用方必须已持有配置互斥锁
 fn delete_slot_at(file: &Path, profile_id: &str, slot_id: &str) -> Result<(), String> {
     let mut config = read_config(file)?;
-    let profile = config.profile_mut(profile_id);
     // 槽位归属校验：目标槽位必须存在于该 profile 的分区，
-    // 防止「传 profile B 的 id 删 profile A 的槽位」（跨应用误删）
-    if !profile.windows_slots.iter().any(|s| s.id == slot_id) {
-        return Err("实例槽位不存在".into());
-    }
+    // 防止「传 profile B 的 id 删 profile A 的槽位」（跨应用误删）；
+    // 分区缺失等同槽位不存在（读侧 get_mut 不插空分区）
+    let Some(profile) = config
+        .profiles
+        .get_mut(profile_id)
+        .filter(|p| p.windows_slots.iter().any(|s| s.id == slot_id))
+    else {
+        return Err(format!("实例槽位不存在（{slot_id}）"));
+    };
     profile.windows_slots.retain(|s| s.id != slot_id);
     profile.slot_bindings.retain(|b| b.slot_id != slot_id);
     write_config(file, &config)
@@ -631,7 +639,7 @@ mod tests {
         let file = temp_config("missing");
         let config = read_config(&file).unwrap();
         assert_eq!(config.schema_version, SCHEMA_VERSION);
-        assert!(config.profile("wechat").is_err());
+        assert!(config.profile("wechat").is_none());
     }
 
     #[test]
@@ -730,14 +738,22 @@ mod tests {
         assert!(err.contains("不存在"), "unexpected: {err}");
         let err = delete_slot(&file, "sample", &slot.id).unwrap_err();
         assert!(err.contains("不存在"), "unexpected: {err}");
+        // 失败操作后重新落盘读取：sample 分区从未被创建，wechat 槽位无损
         let config = read_config(&file).unwrap();
+        assert!(config.profile("sample").is_none());
         let wechat = config.profile("wechat").unwrap();
         assert_eq!(wechat.windows_slots.len(), 1);
         assert_eq!(wechat.windows_slots[0].name, "客服A");
-        // 正例：归属 profile 操作正常
+        // 正例：归属 profile 操作正常，效果落盘
         rename_slot(&file, "wechat", &slot.id, "改名").unwrap();
+        let config = read_config(&file).unwrap();
+        assert_eq!(
+            config.profile("wechat").unwrap().windows_slots[0].name,
+            "改名"
+        );
         delete_slot(&file, "wechat", &slot.id).unwrap();
-        assert!(config.profile("sample").is_err());
+        let config = read_config(&file).unwrap();
+        assert!(config.profile("wechat").unwrap().windows_slots.is_empty());
     }
 
     #[test]
