@@ -22,9 +22,15 @@ use super::AppProfile;
 /// 内置微信 profile（编译期打进二进制，运行时解析校验）
 const WECHAT_JSON: &str = include_str!("../../profiles/builtin/wechat.json");
 
-/// 测试 Profile（仅 test/debug 构建注入；release 构建不存在，见 `builtin_sources`）
+/// 测试 Profile（仅 test/debug 构建注入；release 构建不存在，见 `EXTRA_SOURCES`）
 #[cfg(any(test, debug_assertions))]
 const SAMPLE_JSON: &str = include_str!("../../profiles/test/sample.json");
+
+/// 内置 wechat 之外的附加 profile 源；release 构建为空表
+#[cfg(any(test, debug_assertions))]
+const EXTRA_SOURCES: &[(&str, &str)] = &[("sample", SAMPLE_JSON)];
+#[cfg(not(any(test, debug_assertions)))]
+const EXTRA_SOURCES: &[(&str, &str)] = &[];
 
 /// JSON 对象键的禁用精确匹配集（trim + 小写后整键比对，不做子串匹配，防误伤）
 const FORBIDDEN_KEYS: [&str; 5] = ["command", "args", "script", "env", "shell"];
@@ -77,12 +83,10 @@ static REGISTRY: LazyLock<HashMap<String, AppProfile>> = LazyLock::new(|| {
 });
 
 fn builtin_sources() -> Vec<(&'static str, &'static str)> {
-    // release 构建下 push 被 cfg 掉，mut 不再被使用（cargo check --release 实证）
-    #[cfg_attr(not(any(test, debug_assertions)), allow(unused_mut))]
-    let mut sources = vec![("wechat", WECHAT_JSON)];
-    #[cfg(any(test, debug_assertions))]
-    sources.push(("sample", SAMPLE_JSON));
-    sources
+    Vec::from([("wechat", WECHAT_JSON)])
+        .into_iter()
+        .chain(EXTRA_SOURCES.iter().copied())
+        .collect()
 }
 
 /// 按 id 查询内置 profile；未知 id 返回 None（调用方必须显式报错，禁止静默回退微信）
@@ -178,6 +182,8 @@ mod tests {
             } }"#;
         let err = load_profile_json(bad).unwrap_err();
         assert!(err.contains("Schema 校验失败"), "实际错误：{err}");
+        // 锚定失败字段确为非法枚举值（serde unknown-variant 错误含变体名）
+        assert!(err.contains("bogus"), "实际错误：{err}");
     }
 
     #[test]

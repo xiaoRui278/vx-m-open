@@ -16,7 +16,7 @@
     "multiInstance": {
       "strategy": "clone",
       "copy": { "strategy": "apfsClone", "fallback": "recursiveCopy" },
-      "bundleIdPattern": "com.vxmo.sample{n}",
+      "bundleIdPattern": "com.apple.TextEdit{n}",
       "bundleIdStartAt": 2,
       "displayNameKeys": ["CFBundleName", "CFBundleDisplayName"],
       "sign": "adhoc"
