@@ -94,12 +94,6 @@ pub fn get(profile_id: &str) -> Option<&'static AppProfile> {
     REGISTRY.get(profile_id)
 }
 
-/// 兼容入口：唯一内置 profile（release 构建恒为 wechat）。
-/// v1.6 过渡期保留，v1.7 多 profile 后由调用方显式传 id 取代。
-pub fn builtin() -> &'static AppProfile {
-    get("wechat").expect("内置微信 profile 缺失（编程错误）")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

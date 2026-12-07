@@ -1127,6 +1127,27 @@ impl EnginePlatform for MacOsPlatform {
         out
     }
 
+    /// pid 是否属于本 profile 管辖：可执行路径以 detect.executableSuffix
+    /// （"/Contents/MacOS/<exe>"）结尾，与 running_map / 进程身份校验同口径。
+    /// 注意不能用 .app 目录名匹配——副本改名后 .app 名不再是 appNames 之一，
+    /// 但 bundle 内可执行文件名保持不变，仍是本 profile 管辖。
+    /// 进程已退出 / 枚举失败时 sysinfo 返回 None → 保守 false
+    fn owns_process(&self, pid: u32) -> bool {
+        let target = sysinfo::Pid::from_u32(pid);
+        let mut sys = System::new();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[target]),
+            true,
+            ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+        );
+        sys.process(target)
+            .and_then(|p| p.exe())
+            .is_some_and(|exe| {
+                let exe = exe.to_string_lossy();
+                exe.contains("/Contents/MacOS/") && exe.ends_with(&self.detect.executable_suffix)
+            })
+    }
+
     fn activate(
         &self,
         path: &str,
@@ -1290,7 +1311,7 @@ mod tests {
         let temp = TempDir::new("launch-outside");
         let app = write_launchable_app(&temp.0, "Outside.app", "com.example.outside");
 
-        let err = super::super::provider::launch(&app.to_string_lossy()).unwrap_err();
+        let err = super::super::provider::launch("wechat", &app.to_string_lossy()).unwrap_err();
         assert!(err.contains("不在本工具管理的目录中"), "{err}");
     }
 
@@ -1299,7 +1320,8 @@ mod tests {
         let temp = TempDir::new("activate-outside");
         let app = write_launchable_app(&temp.0, "Outside.app", "com.example.outside");
 
-        let err = super::super::provider::activate(&app.to_string_lossy(), None, None).unwrap_err();
+        let err = super::super::provider::activate("wechat", &app.to_string_lossy(), None, None)
+            .unwrap_err();
         assert!(err.contains("不在本工具管理的目录中"), "{err}");
     }
 
@@ -1376,11 +1398,27 @@ mod tests {
     #[test]
     fn terminate_rejects_unmanaged_process() {
         let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
-        let result = super::super::provider::terminate(child.id(), 0);
+        let result = super::super::provider::terminate("wechat", child.id(), 0);
         let _ = child.kill();
         let _ = child.wait();
 
         assert!(result.is_err());
+    }
+
+    /// 引擎层进程归属校验：非本 profile 管辖的进程必须被拒绝且不进入平台实现
+    #[test]
+    fn engine_rejects_cross_profile_process() {
+        let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        let owned = super::super::provider::terminate("wechat", pid, 0).unwrap_err();
+        let _ = child.kill();
+        let _ = child.wait();
+
+        assert!(owned.contains("不属于该应用"), "{owned}");
+        // 非本 profile 进程一律按「不存活」处理，防跨 profile 状态污染
+        assert!(!super::super::provider::process_identity_alive(
+            "wechat", pid, 0
+        ));
     }
 
     /// 原子换位：正常路径 —— tmp 就位 dest，旧副本停在 old

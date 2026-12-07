@@ -29,9 +29,12 @@ pub struct AppProfile {
     pub windows: Option<WindowsPlatform>,
 }
 
-/// 内置 profile 注册表。本版本只有微信；v1.7 多 profile 后演进为查表。
+/// 内置 profile 注册表兼容入口：恒为微信（缺失属编程错误，显式 panic）。
+/// v1.6 引擎已全面按 profileId 路由，生产调用方仅剩 macOS 升级恢复路径；
+/// v1.7 多 profile 后由调用方显式传 id 取代。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn builtin() -> &'static AppProfile {
-    registry::builtin()
+    registry::get("wechat").expect("内置微信 profile 缺失（编程错误）")
 }
 
 /// 加载管线第三段：schema 反序列化后的参数完整性与组合合法性校验，
@@ -122,8 +125,7 @@ fn validate(p: &AppProfile) -> Result<(), String> {
                 }
             }
             strategy::MultiInstanceStrategy::None => {
-                // 注意：引擎侧 Direct 启动实现落地前，JSON 加载管线不得放行
-                // 外部 profile 使用此值组合（本组合目前无使用方）。
+                // Direct 启动已由引擎实现（windows.rs launch_direct），无需互斥体处理
                 if w.launch != strategy::LaunchStrategy::Direct {
                     return Err("Windows None 多开要求 launch=Direct".into());
                 }

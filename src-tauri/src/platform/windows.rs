@@ -39,6 +39,7 @@ use windows_sys::Wdk::System::SystemInformation::NtQuerySystemInformation;
 use super::engine::EnginePlatform;
 use super::{LaunchTarget, PlatformResult, WeChatInfo};
 use crate::profiles::schema::{WindowsDetect, WindowsPlatform};
+use crate::profiles::strategy::LaunchStrategy;
 
 // version.dll 的文件版本查询 API（windows-sys 本 crate 未启用对应 feature，手动链接）
 #[link(name = "version")]
@@ -833,6 +834,70 @@ pub fn launch(
     }
 }
 
+/// 直接启动（Direct 策略）：不挂起、不关互斥体，正常启动后以
+/// 「新出现的受管进程出现可见窗口」为就绪信号返回进程身份
+/// （成功口径与挂起流程一致；不做任何单实例处理）
+pub fn launch_direct(
+    path: &str,
+    w: &WindowsDetect,
+) -> PlatformResult<Option<super::ProcessIdentity>> {
+    managed_executable(path, w)?;
+    let before = snapshot_wechat_pids(path);
+    let exe_wide = to_wide(path);
+    let mut cmdline = to_wide(&format!("\"{path}\""));
+    let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+
+    let ok = unsafe {
+        CreateProcessW(
+            exe_wide.as_ptr(),
+            cmdline.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            0, // 不带 CREATE_SUSPENDED：直接运行
+            std::ptr::null(),
+            std::ptr::null(),
+            &si,
+            &mut pi,
+        )
+    };
+    if ok == 0 {
+        return Err(format!("启动应用失败（Win32 错误码 {}）", unsafe {
+            GetLastError()
+        }));
+    }
+    let pid = pi.dwProcessId;
+    unsafe {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+
+    // 启动器型应用的首进程可能拉起真正主进程后退出，与挂起流程同口径：
+    // 按「完整 exe 路径 + 新出现 pid」监测全部受管进程，可见窗口即就绪
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        let mut current = snapshot_wechat_pids(path);
+        current.retain(|p| !before.contains(p) || *p == pid);
+        if let Some(ready) = current.iter().copied().find(|&p| has_visible_window(p)) {
+            return Ok(identity_of(ready));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // 超时判定：与挂起流程一致，进程仍存活但无可见窗口不能算成功
+    let alive_now = snapshot_wechat_pids(path);
+    let candidates: Vec<u32> = alive_now
+        .iter()
+        .copied()
+        .filter(|p| !before.contains(p) || *p == pid)
+        .collect();
+    if candidates.is_empty() {
+        return Err("启动失败：应用进程已退出".into());
+    }
+    Err("启动超时：15 秒内未检测到应用窗口".into())
+}
+
 /// 目标进程是否存在可见顶层窗口
 fn has_visible_window(pid: u32) -> bool {
     let mut wins: Vec<HANDLE> = Vec::new();
@@ -1006,7 +1071,7 @@ fn handle_start_time(handle: HANDLE) -> Option<u64> {
 }
 
 /// 查询进程可执行文件名（不含路径，小写），失败返回 None
-fn process_image_name(handle: HANDLE) -> Option<String> {
+fn process_image_name_from_handle(handle: HANDLE) -> Option<String> {
     let mut buf = [0u16; 1024];
     let mut size = buf.len() as u32;
     let ok = unsafe {
@@ -1019,6 +1084,18 @@ fn process_image_name(handle: HANDLE) -> Option<String> {
     Path::new(&full)
         .file_name()
         .map(|n| n.to_string_lossy().to_ascii_lowercase())
+}
+
+/// 按 pid 查询进程映像文件名（不含路径，小写含 .exe）；
+/// 进程已退出或查询失败返回 None（调用方按保守 false 处理）
+pub(crate) fn process_image_name(pid: u32) -> Option<String> {
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let result = process_image_name_from_handle(handle);
+    unsafe { CloseHandle(handle) };
+    result
 }
 
 /// 终止单个帮手进程。收割前校验 exe 名与快照一致，防止收割窗口内 pid 复用
@@ -1038,7 +1115,8 @@ fn kill_process_hard(pid: u32, started_at: u64, exe_name: &str) {
         return; // 已不存在
     }
     let matches = handle_start_time(handle) == Some(started_at)
-        && process_image_name(handle).is_some_and(|name| name == exe_name.to_ascii_lowercase());
+        && process_image_name_from_handle(handle)
+            .is_some_and(|name| name == exe_name.to_ascii_lowercase());
     if matches {
         // 给 200ms 余量让其在微信正常关闭流程中自行退出，未退再强杀
         if unsafe { WaitForSingleObject(handle, 200) } != WAIT_OBJECT_0 {
@@ -1104,7 +1182,24 @@ impl EnginePlatform for WindowsPlatform {
     }
 
     fn launch(&self, path: &str) -> PlatformResult<Option<super::ProcessIdentity>> {
-        launch(path, &self.detect, &self.multi_instance.mutex_marks)
+        match self.launch {
+            LaunchStrategy::SuspendedThenCloseMutex => {
+                launch(path, &self.detect, &self.multi_instance.mutex_marks)
+            }
+            LaunchStrategy::Direct => launch_direct(path, &self.detect),
+            LaunchStrategy::OpenApp => Err("Windows 平台不支持 openApp 启动策略".into()),
+        }
+    }
+
+    /// pid 是否属于本 profile 管辖：映像名 ∈ profile 声明的 exeNames 小写集。
+    /// 进程已退出 / 查询失败时 process_image_name 返回 None → 保守 false
+    fn owns_process(&self, pid: u32) -> bool {
+        process_image_name(pid).is_some_and(|image| {
+            self.detect
+                .exe_names
+                .iter()
+                .any(|n| n.to_ascii_lowercase() == image)
+        })
     }
 
     fn process_identity_alive(&self, pid: u32, started_at: u64) -> bool {

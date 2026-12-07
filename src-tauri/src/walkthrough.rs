@@ -36,14 +36,14 @@ fn cleanup(names: &[&str]) {
             };
             let app = base.join(format!("{name}.app"));
             if app.exists() {
-                let _ = provider::delete(&app.to_string_lossy());
+                let _ = provider::delete("wechat", &app.to_string_lossy());
             }
         }
     }
 }
 
 fn find_copy(label: &str) -> Option<crate::platform::LaunchTarget> {
-    provider::launch_targets(None, &SlotSnapshot::default())
+    provider::launch_targets("wechat", None, &SlotSnapshot::default())
         .unwrap()
         .into_iter()
         .find(|t| t.label == label && !t.is_main)
@@ -67,7 +67,7 @@ fn walkthrough_full_flow() {
     cleanup(&[NAME, NAME_RENAMED]);
 
     // 1. 检测主程序
-    let info = provider::detect().expect("detect 不应报错");
+    let info = provider::detect("wechat").expect("detect 不应报错");
     assert!(info.installed, "本机未检测到微信主程序，走查无法进行");
     println!(
         "[1] detect ✓ 主程序 {} @ {}",
@@ -76,14 +76,14 @@ fn walkthrough_full_flow() {
     );
 
     // 2. 列目标：主程序在列
-    let targets =
-        provider::launch_targets(None, &SlotSnapshot::default()).expect("launch_targets 不应报错");
+    let targets = provider::launch_targets("wechat", None, &SlotSnapshot::default())
+        .expect("launch_targets 不应报错");
     assert!(targets.iter().any(|t| t.is_main), "主程序应在目标列表");
     println!("[2] launch_targets ✓ 共 {} 个目标", targets.len());
 
     // 3. 创建副本（三步进度回调）
     let steps = std::cell::RefCell::new(Vec::new());
-    provider::generate_with_progress(NAME, &|s| steps.borrow_mut().push(s))
+    provider::generate_with_progress("wechat", NAME, &|s| steps.borrow_mut().push(s))
         .expect("创建副本不应报错");
     assert_eq!(steps.into_inner(), vec![1, 2, 3], "进度回调应依次为 1/2/3");
     let copy = find_copy(NAME).expect("创建后副本应出现在目标列表");
@@ -93,7 +93,7 @@ fn walkthrough_full_flow() {
     println!("[3] 创建副本 ✓ {}（{}）", copy.path, bundle_before);
 
     // 4. 改名
-    provider::rename(&copy.path, NAME_RENAMED).expect("改名不应报错");
+    provider::rename("wechat", &copy.path, NAME_RENAMED).expect("改名不应报错");
     let renamed = find_copy(NAME_RENAMED).expect("改名后应按新名出现");
     assert!(find_copy(NAME).is_none(), "旧名应消失");
     assert_eq!(
@@ -107,7 +107,7 @@ fn walkthrough_full_flow() {
     );
 
     // 5. 事务化重建：版本应同步到主程序，Bundle ID 不变
-    provider::rebuild(&renamed.path).expect("重建不应报错");
+    provider::rebuild("wechat", &renamed.path).expect("重建不应报错");
     let rebuilt = find_copy(NAME_RENAMED).expect("重建后副本应仍在列表");
     assert_eq!(
         read_bundle_id(Path::new(&rebuilt.path)),
@@ -127,7 +127,7 @@ fn walkthrough_full_flow() {
     );
 
     // 6. 启动 → 激活 → 关闭（屏幕上会短暂出现微信窗口）
-    provider::launch(&rebuilt.path).expect("启动不应报错");
+    provider::launch("wechat", &rebuilt.path).expect("启动不应报错");
     wait_for(
         || find_copy(NAME_RENAMED).is_some_and(|t| t.running && t.pid.is_some()),
         20,
@@ -138,10 +138,10 @@ fn walkthrough_full_flow() {
     let started_at = running.started_at.expect("启动后应检测到启动时间");
     println!("[6a] 启动 ✓ pid={pid} started_at={started_at}");
 
-    provider::activate(&rebuilt.path, Some(pid), Some(started_at)).expect("激活不应报错");
+    provider::activate("wechat", &rebuilt.path, Some(pid), Some(started_at)).expect("激活不应报错");
     println!("[6b] 激活 ✓");
 
-    provider::terminate(pid, started_at).expect("关闭不应报错");
+    provider::terminate("wechat", pid, started_at).expect("关闭不应报错");
     wait_for(
         || find_copy(NAME_RENAMED).is_some_and(|t| !t.running),
         15,
@@ -150,7 +150,7 @@ fn walkthrough_full_flow() {
     println!("[6c] 关闭 ✓");
 
     // 7. 删除（进废纸篓）
-    provider::delete(&rebuilt.path).expect("删除不应报错");
+    provider::delete("wechat", &rebuilt.path).expect("删除不应报错");
     assert!(find_copy(NAME_RENAMED).is_none(), "删除后应从列表消失");
     println!("[7] 删除 ✓（已进废纸篓）");
 
@@ -164,13 +164,13 @@ fn walkthrough_full_flow() {
 #[ignore]
 fn walkthrough_rebuild_sign_failure() {
     cleanup(&[NAME]);
-    provider::generate_with_progress(NAME, &|_| {}).expect("创建副本不应报错");
+    provider::generate_with_progress("wechat", NAME, &|_| {}).expect("创建副本不应报错");
     let copy = find_copy(NAME).expect("副本应在列表");
     let bundle_before = read_bundle_id(Path::new(&copy.path));
 
     // 注入：签名必失败（仅影响本测试进程）
     std::env::set_var("VXMO_WALKTHROUGH_FAIL_SIGN", "1");
-    let err = provider::rebuild(&copy.path).expect_err("注入签名失败后重建应报错");
+    let err = provider::rebuild("wechat", &copy.path).expect_err("注入签名失败后重建应报错");
     std::env::remove_var("VXMO_WALKTHROUGH_FAIL_SIGN");
     println!("[注入] 重建报错：{err}");
     assert!(err.contains("旧副本未受影响"), "错误应说明旧副本完好");
@@ -179,7 +179,7 @@ fn walkthrough_rebuild_sign_failure() {
     let after = find_copy(NAME).expect("旧副本应仍在列表");
     assert_eq!(read_bundle_id(Path::new(&after.path)), bundle_before);
     // 清理
-    provider::delete(&after.path).expect("清理删除不应报错");
+    provider::delete("wechat", &after.path).expect("清理删除不应报错");
     assert!(find_copy(NAME).is_none());
     println!("[注入] 旧副本完好性验证 ✓ 已清理");
 }
