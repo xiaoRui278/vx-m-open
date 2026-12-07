@@ -135,6 +135,20 @@ fn validate(p: &AppProfile) -> Result<(), String> {
         return Err("name 中英文均不能为空".into());
     }
     if let Some(m) = &p.macos {
+        if m.multi_instance.strategy != strategy::MultiInstanceStrategy::Clone
+            || m.launch != strategy::LaunchStrategy::OpenApp
+            || m.activate != strategy::ActivateStrategy::OpenApp
+        {
+            return Err("macOS 当前仅支持 Clone 多开 + OpenApp 启动/激活组合".into());
+        }
+        if m.multi_instance.strategy == strategy::MultiInstanceStrategy::Clone
+            && (m.delete == strategy::DeleteStrategy::RemoveDir
+                || m.rebuild != strategy::RebuildStrategy::CloneReplace)
+        {
+            return Err(
+                "macOS Clone 模型要求 rebuild=CloneReplace 且 delete 不得为 RemoveDir".into(),
+            );
+        }
         let d = &m.detect;
         if d.app_names.is_empty() || d.search_dirs.is_empty() {
             return Err("macOS detect：appNames / searchDirs 不能为空".into());
@@ -166,15 +180,36 @@ fn validate(p: &AppProfile) -> Result<(), String> {
         }
     }
     if let Some(w) = &p.windows {
+        match w.multi_instance.strategy {
+            strategy::MultiInstanceStrategy::Mutex => {
+                if w.launch != strategy::LaunchStrategy::SuspendedThenCloseMutex {
+                    return Err("Windows Mutex 多开要求 launch=SuspendedThenCloseMutex".into());
+                }
+                if w.multi_instance.mutex_marks.is_empty() {
+                    return Err("Windows multiInstance：mutexMarks 不能为空".into());
+                }
+            }
+            strategy::MultiInstanceStrategy::None => {
+                if w.launch != strategy::LaunchStrategy::Direct {
+                    return Err("Windows None 多开要求 launch=Direct".into());
+                }
+                if !w.multi_instance.mutex_marks.is_empty() {
+                    return Err("Windows None 多开不应声明 mutexMarks".into());
+                }
+            }
+            strategy::MultiInstanceStrategy::Clone => {
+                return Err("Windows 不支持 Clone 多开".into());
+            }
+        }
+        if w.activate != strategy::ActivateStrategy::FocusWindowByPid {
+            return Err("Windows 当前仅支持 FocusWindowByPid 激活".into());
+        }
         let d = &w.detect;
         if d.exe_names.is_empty() || d.registry_keys.is_empty() || d.fallback_dirs.is_empty() {
             return Err("Windows detect：exeNames / registryKeys / fallbackDirs 不能为空".into());
         }
         if d.install_path_value.trim().is_empty() {
             return Err("Windows detect：installPathValue 不能为空".into());
-        }
-        if w.multi_instance.mutex_marks.is_empty() {
-            return Err("Windows multiInstance：mutexMarks 不能为空".into());
         }
         if w.terminate.strategy == strategy::TerminateStrategy::TerminateProcess
             && w.terminate.grace_ms == 0
@@ -204,5 +239,27 @@ mod tests {
         assert_eq!(w.multi_instance.mutex_marks.len(), 3);
         assert_eq!(w.detect.fallback_dirs.len(), 3);
         validate(p).unwrap();
+    }
+
+    #[test]
+    fn reject_unsupported_strategy_combos() {
+        let mut p = builtin().clone();
+        // macOS + None 多开 = 不支持
+        if let Some(m) = p.macos.as_mut() {
+            m.multi_instance.strategy = strategy::MultiInstanceStrategy::None;
+        }
+        assert!(validate(&p).is_err());
+        let mut p = builtin().clone();
+        // Windows + Clone 多开 = 不支持
+        if let Some(w) = p.windows.as_mut() {
+            w.multi_instance.strategy = strategy::MultiInstanceStrategy::Clone;
+        }
+        assert!(validate(&p).is_err());
+        let mut p = builtin().clone();
+        // Windows None 多开但 launch 仍是关互斥体 = 不支持
+        if let Some(w) = p.windows.as_mut() {
+            w.multi_instance.strategy = strategy::MultiInstanceStrategy::None;
+        }
+        assert!(validate(&p).is_err());
     }
 }
