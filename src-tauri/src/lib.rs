@@ -44,7 +44,7 @@ pub fn run() {
             // （失败时回退到读取时的自动迁移，只是可能多出历史残留槽位）
             // 升级迁移是微信口径：v1.6 只有多应用注册前，写死内置微信 profile id
             let live = platform::provider::live_identities("wechat");
-            let _ = config::upgrade_legacy_remarks(app.handle(), &live);
+            let _ = config::upgrade_legacy_remarks(app.handle(), "wechat", &live);
             Ok(())
         })
         .run(tauri::generate_context!())

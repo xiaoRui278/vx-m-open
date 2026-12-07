@@ -5,6 +5,7 @@
 
 use crate::config;
 use crate::platform::{provider, LaunchTarget, WeChatInfo};
+use crate::profiles;
 use crate::remote::{self, GateAction, RemoteStatusSnapshot};
 use serde::Serialize;
 use tauri::async_runtime::spawn_blocking;
@@ -22,13 +23,10 @@ where
     }
 }
 
-/// Profile id 白名单校验：未知 id 直接拒绝（所有含 profile 语义命令的公共入口）
-fn ensure_profile(profile_id: &str) -> Result<(), String> {
-    if crate::profiles::registry::get(profile_id).is_some() {
-        Ok(())
-    } else {
-        Err(format!("未知应用（{profile_id}）"))
-    }
+/// Profile id 白名单校验：未知 id 直接拒绝（所有含 profile 语义命令的公共入口）；
+/// 返回注册表中的 profile 引用，调用方需要元信息时无需二次查表
+fn ensure_profile(profile_id: &str) -> Result<&'static profiles::AppProfile, String> {
+    profiles::registry::get(profile_id).ok_or_else(|| format!("未知应用（{profile_id}）"))
 }
 
 #[tauri::command]
@@ -65,11 +63,9 @@ pub async fn list_launch_targets(
     app: AppHandle,
     profile_id: String,
 ) -> Result<ProfileTargets, String> {
-    ensure_profile(&profile_id)?;
-    let profile = crate::profiles::registry::get(&profile_id)
-        .ok_or_else(|| format!("未知应用（{profile_id}）"))?;
-    let alias = config::main_alias(&app).ok().flatten();
-    let slots = config::slot_snapshot(&app)?;
+    let profile = ensure_profile(&profile_id)?;
+    let alias = config::main_alias(&app, &profile_id).ok().flatten();
+    let slots = config::slot_snapshot(&app, &profile_id)?;
     run_blocking(move || {
         let targets = provider::launch_targets(&profile_id, alias.as_deref(), &slots)?;
         Ok(ProfileTargets {
@@ -94,14 +90,16 @@ pub async fn launch_instance(
     ensure_profile(&profile_id)?;
     // 启动新窗口属新建类操作：broken/disabled 后端强制拒绝
     remote::gate(&profile_id, GateAction::Create)?;
+    let config_profile_id = profile_id.clone();
     let identity = run_blocking(move || provider::launch(&profile_id, &path)).await?;
     let Some(identity) = identity else {
         return Ok(());
     };
-    // TODO(v1.6 Task 7): 槽位写入按 profile 分区（当前仍是单应用口径）
+    // 槽位写入按 profile 分区（存量数据已归属 wechat，见 config 模块注释）
     match slot_id {
         Some(slot_id) => config::bind_slot(
             &app,
+            &config_profile_id,
             &slot_id,
             identity.pid,
             identity.started_at,
@@ -110,6 +108,7 @@ pub async fn launch_instance(
         .map_err(|e| format!("实例已启动，但保存实例记录失败：{e}")),
         None => config::create_slot_with_binding(
             &app,
+            &config_profile_id,
             name.as_deref().unwrap_or(""),
             identity.pid,
             identity.started_at,
@@ -165,8 +164,8 @@ pub async fn generate_copy(app: AppHandle, profile_id: String, name: String) -> 
 pub async fn rebuild_all(app: AppHandle, profile_id: String) -> Result<u32, String> {
     ensure_profile(&profile_id)?;
     remote::gate(&profile_id, GateAction::Manage)?;
-    let alias = config::main_alias(&app).ok().flatten();
-    let slots = config::slot_snapshot(&app)?;
+    let alias = config::main_alias(&app, &profile_id).ok().flatten();
+    let slots = config::slot_snapshot(&app, &profile_id)?;
     run_blocking(move || {
         let targets: Vec<LaunchTarget> =
             provider::launch_targets(&profile_id, alias.as_deref(), &slots)?;
@@ -340,8 +339,8 @@ pub async fn set_main_alias(
     name: String,
 ) -> Result<(), String> {
     ensure_profile(&profile_id)?;
-    // TODO(v1.6 Task 7): 备注写入按 profile 分区（当前仍是单应用口径）
-    run_blocking(move || config::set_main_alias(&app, &name)).await
+    // 备注写入按 profile 分区（存量数据已归属 wechat，见 config 模块注释）
+    run_blocking(move || config::set_main_alias(&app, &profile_id, &name)).await
 }
 
 #[tauri::command]
@@ -352,9 +351,10 @@ pub async fn rename_instance_slot(
     name: String,
 ) -> Result<(), String> {
     ensure_profile(&profile_id)?;
-    // TODO(v1.6 Task 7): 槽位写入按 profile 分区（当前仍是单应用口径）
+    // 槽位改名按 profile 分区：rename_slot_at 只在该 profile 的分区内查找，
+    // 跨应用槽位报「实例槽位不存在」（归属校验见 config.rs delete/rename 注释）
     // 配置操作是短临界区，直接在当前 async 上下文执行，不进 spawn_blocking
-    config::rename_slot(&app, &slot_id, &name)
+    config::rename_slot(&app, &profile_id, &slot_id, &name)
 }
 
 #[tauri::command]
@@ -364,7 +364,8 @@ pub async fn delete_instance_slot(
     slot_id: String,
 ) -> Result<(), String> {
     ensure_profile(&profile_id)?;
-    let snapshot = config::slot_snapshot(&app)?;
+    let snapshot = config::slot_snapshot(&app, &profile_id)?;
+    let config_profile_id = profile_id.clone();
     if let Some(binding) = snapshot.bindings.iter().find(|b| b.slot_id == slot_id) {
         let (pid, started_at) = (binding.pid, binding.started_at);
         let alive = run_blocking(move || {
@@ -379,8 +380,9 @@ pub async fn delete_instance_slot(
             return Err("请先关闭该实例，再删除槽位".into());
         }
     }
-    // TODO(v1.6 Task 7): 槽位删除按 profile 分区（当前仍是单应用口径）
-    config::delete_slot(&app, &slot_id)
+    // 槽位删除按 profile 分区：delete_slot_at 校验槽位归属，
+    // 跨应用槽位报「实例槽位不存在」（存量数据已归属 wechat，见 config 模块注释）
+    config::delete_slot(&app, &config_profile_id, &slot_id)
 }
 
 #[tauri::command]
@@ -391,6 +393,7 @@ pub async fn adopt_instance(
     started_at: u64,
 ) -> Result<(), String> {
     ensure_profile(&profile_id)?;
+    let config_profile_id = profile_id.clone();
     let alive = run_blocking(move || {
         Ok::<bool, String>(provider::process_identity_alive(
             &profile_id,
@@ -402,6 +405,6 @@ pub async fn adopt_instance(
     if !alive {
         return Err("进程已退出或不属于受管理的微信实例".into());
     }
-    // TODO(v1.6 Task 7): 槽位写入按 profile 分区（当前仍是单应用口径）
-    config::create_slot_with_binding(&app, "", pid, started_at).map(|_| ())
+    // 槽位写入按 profile 分区（存量数据已归属 wechat，见 config 模块注释）
+    config::create_slot_with_binding(&app, &config_profile_id, "", pid, started_at).map(|_| ())
 }

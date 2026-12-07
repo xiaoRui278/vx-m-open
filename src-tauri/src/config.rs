@@ -1,9 +1,15 @@
 //! 本地小配置（主程序备注名 + Windows 实例槽位），存于应用配置目录的 aliases.json。
 //! 注意：这只影响本工具内的显示，不触碰微信本体。
 //!
-//! Schema v3：`{ schemaVersion, profiles: { wechat: { mainAlias, windowsSlots, slotBindings } } }`。
+//! Schema v3：`{ schemaVersion, profiles: { <profileId>: { mainAlias, windowsSlots, slotBindings } } }`。
 //! v2（instanceRemarks）与 v1 平铺结构读取时自动迁移并原子写回。
 //! 所有读改写在同一进程内互斥，临时文件唯一命名并 fsync 后 rename。
+//!
+//! 存量数据归属口径（读取侧回填，零迁移零 schema 变化）：v1.6 按 profileId
+//! 参数化之前，所有数据只写入过 `wechat` 分区——v1 平铺结构（无 schemaVersion、
+//! 无分区）是唯一的无主数据，在 `load_config` 加载迁移时归入 wechat；v2/v3 只
+//! 写过 wechat 键。该键与内置微信 profile id 同名，故存量槽位/备注对
+//! profile_id="wechat" 的读写天然可见，schema 版本保持 3 不动。
 
 use std::{
     collections::BTreeMap,
@@ -21,7 +27,6 @@ use tauri::Manager;
 use crate::platform::{InstanceSlot, SlotBinding, SlotSnapshot};
 
 const SCHEMA_VERSION: u32 = 3;
-const WECHAT_PROFILE: &str = "wechat";
 const MAX_SLOTS: usize = 50;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
@@ -51,12 +56,16 @@ impl ConfigFile {
         }
     }
 
-    fn wechat(&self) -> Option<&ProfileConfig> {
-        self.profiles.get(WECHAT_PROFILE)
+    /// 读语义：按 profileId 取分区，不存在返回 Err（调用方按空数据兜底）
+    fn profile(&self, profile_id: &str) -> Result<&ProfileConfig, String> {
+        self.profiles
+            .get(profile_id)
+            .ok_or_else(|| format!("应用分区不存在（{profile_id}）"))
     }
 
-    fn wechat_mut(&mut self) -> &mut ProfileConfig {
-        self.profiles.entry(WECHAT_PROFILE.to_string()).or_default()
+    /// 写语义：按 profileId 取分区，不存在则插入空分区
+    fn profile_mut(&mut self, profile_id: &str) -> &mut ProfileConfig {
+        self.profiles.entry(profile_id.to_string()).or_default()
     }
 }
 
@@ -225,10 +234,12 @@ fn load_config(file: &Path) -> Result<LoadedConfig, String> {
         None => {
             let legacy: LegacyAliases = serde_json::from_value(value)
                 .map_err(|e| format!("旧版配置解析失败：{e}（原文件未改动）"))?;
+            // 存量归属口径：v1 平铺结构是参数化前唯一的无主数据，
+            // 加载迁移时归入 wechat 分区（见模块头注释）
             let v2 = ConfigFileV2 {
                 schema_version: 2,
                 profiles: BTreeMap::from([(
-                    WECHAT_PROFILE.to_string(),
+                    "wechat".to_string(),
                     ProfileConfigV2 {
                         main_alias: legacy.main,
                         instance_remarks: legacy.instances,
@@ -301,18 +312,20 @@ fn write_config(file: &Path, config: &ConfigFile) -> Result<(), String> {
     written
 }
 
-pub fn main_alias(app: &tauri::AppHandle) -> Result<Option<String>, String> {
+pub fn main_alias(app: &tauri::AppHandle, profile_id: &str) -> Result<Option<String>, String> {
     with_config(app, |file| {
         let config = read_config(file)?;
-        // 兼容旧版本可能已写入的 "WeChat" 备注：读取侧一并过滤（写入侧已拒绝该值）
+        // 分区不存在（首次运行）视为无备注；兼容旧版本可能已写入的 "WeChat"
+        // 备注：读取侧一并过滤（写入侧已拒绝该值）
         Ok(config
-            .wechat()
+            .profile(profile_id)
+            .ok()
             .and_then(|p| p.main_alias.clone())
             .filter(|s| !s.trim().is_empty() && !s.trim().eq_ignore_ascii_case("WeChat")))
     })
 }
 
-pub fn set_main_alias(app: &tauri::AppHandle, name: &str) -> Result<(), String> {
+pub fn set_main_alias(app: &tauri::AppHandle, profile_id: &str, name: &str) -> Result<(), String> {
     let trimmed = name.trim();
     // "WeChat" 是后端「无备注」的标记值（前端按此映射 i18n 显示名），
     // 用户设置同名备注会与标记值混淆，故拒绝（大小写不敏感）
@@ -322,7 +335,7 @@ pub fn set_main_alias(app: &tauri::AppHandle, name: &str) -> Result<(), String> 
     with_config(app, |file| {
         let mut config = read_config(file)?;
         // 保留现有的槽位与绑定，避免整体覆盖丢失
-        config.wechat_mut().main_alias = Some(trimmed.to_string());
+        config.profile_mut(profile_id).main_alias = Some(trimmed.to_string());
         write_config(file, &config)
     })
 }
@@ -345,13 +358,14 @@ fn validate_slot_name(name: &str) -> Result<String, String> {
 /// 调用方必须已持有配置互斥锁（`with_config` 或测试辅助）
 fn create_slot_with_binding_at(
     file: &Path,
+    profile_id: &str,
     name: &str,
     pid: u32,
     started_at: u64,
 ) -> Result<InstanceSlot, String> {
     let name = validate_slot_name(name)?;
     let mut config = read_config(file)?;
-    let profile = config.wechat_mut();
+    let profile = config.profile_mut(profile_id);
     if profile.windows_slots.len() >= MAX_SLOTS {
         return Err(format!(
             "实例槽位已达上限（{MAX_SLOTS} 个），请先删除不用的实例"
@@ -387,13 +401,14 @@ fn create_slot_with_binding_at(
 /// 调用方必须已持有配置互斥锁
 fn bind_slot_at(
     file: &Path,
+    profile_id: &str,
     slot_id: &str,
     pid: u32,
     started_at: u64,
     name: Option<&str>,
 ) -> Result<(), String> {
     let mut config = read_config(file)?;
-    let profile = config.wechat_mut();
+    let profile = config.profile_mut(profile_id);
     if !profile.windows_slots.iter().any(|s| s.id == slot_id) {
         return Err("实例槽位不存在".into());
     }
@@ -417,11 +432,12 @@ fn bind_slot_at(
 }
 
 /// 调用方必须已持有配置互斥锁
-fn rename_slot_at(file: &Path, slot_id: &str, name: &str) -> Result<(), String> {
+fn rename_slot_at(file: &Path, profile_id: &str, slot_id: &str, name: &str) -> Result<(), String> {
     let name = validate_slot_name(name)?;
     let mut config = read_config(file)?;
+    // 槽位归属校验：只在目标 profile 分区内查找，跨应用槽位报「不存在」
     let slot = config
-        .wechat_mut()
+        .profile_mut(profile_id)
         .windows_slots
         .iter_mut()
         .find(|s| s.id == slot_id)
@@ -431,19 +447,24 @@ fn rename_slot_at(file: &Path, slot_id: &str, name: &str) -> Result<(), String> 
 }
 
 /// 调用方必须已持有配置互斥锁
-fn delete_slot_at(file: &Path, slot_id: &str) -> Result<(), String> {
+fn delete_slot_at(file: &Path, profile_id: &str, slot_id: &str) -> Result<(), String> {
     let mut config = read_config(file)?;
-    let profile = config.wechat_mut();
+    let profile = config.profile_mut(profile_id);
+    // 槽位归属校验：目标槽位必须存在于该 profile 的分区，
+    // 防止「传 profile B 的 id 删 profile A 的槽位」（跨应用误删）
+    if !profile.windows_slots.iter().any(|s| s.id == slot_id) {
+        return Err("实例槽位不存在".into());
+    }
     profile.windows_slots.retain(|s| s.id != slot_id);
     profile.slot_bindings.retain(|b| b.slot_id != slot_id);
     write_config(file, &config)
 }
 
-/// 当前槽位与绑定快照（Windows 列表合并用）
-pub fn slot_snapshot(app: &tauri::AppHandle) -> Result<SlotSnapshot, String> {
+/// 当前槽位与绑定快照（Windows 列表合并用）；分区不存在（首次运行）返回空快照
+pub fn slot_snapshot(app: &tauri::AppHandle, profile_id: &str) -> Result<SlotSnapshot, String> {
     with_config(app, |file| {
         let config = read_config(file)?;
-        let profile = config.wechat().cloned().unwrap_or_default();
+        let profile = config.profile(profile_id).cloned().unwrap_or_default();
         Ok(SlotSnapshot {
             slots: profile.windows_slots,
             bindings: profile.slot_bindings,
@@ -453,47 +474,59 @@ pub fn slot_snapshot(app: &tauri::AppHandle) -> Result<SlotSnapshot, String> {
 
 pub fn create_slot_with_binding(
     app: &tauri::AppHandle,
+    profile_id: &str,
     name: &str,
     pid: u32,
     started_at: u64,
 ) -> Result<InstanceSlot, String> {
     with_config(app, |file| {
-        create_slot_with_binding_at(file, name, pid, started_at)
+        create_slot_with_binding_at(file, profile_id, name, pid, started_at)
     })
 }
 
 pub fn bind_slot(
     app: &tauri::AppHandle,
+    profile_id: &str,
     slot_id: &str,
     pid: u32,
     started_at: u64,
     name: Option<&str>,
 ) -> Result<(), String> {
     with_config(app, |file| {
-        bind_slot_at(file, slot_id, pid, started_at, name)
+        bind_slot_at(file, profile_id, slot_id, pid, started_at, name)
     })
 }
 
-pub fn rename_slot(app: &tauri::AppHandle, slot_id: &str, name: &str) -> Result<(), String> {
-    with_config(app, |file| rename_slot_at(file, slot_id, name))
+pub fn rename_slot(
+    app: &tauri::AppHandle,
+    profile_id: &str,
+    slot_id: &str,
+    name: &str,
+) -> Result<(), String> {
+    with_config(app, |file| rename_slot_at(file, profile_id, slot_id, name))
 }
 
-pub fn delete_slot(app: &tauri::AppHandle, slot_id: &str) -> Result<(), String> {
-    with_config(app, |file| delete_slot_at(file, slot_id))
+pub fn delete_slot(app: &tauri::AppHandle, profile_id: &str, slot_id: &str) -> Result<(), String> {
+    with_config(app, |file| delete_slot_at(file, profile_id, slot_id))
 }
 
 /// 升级首启迁移：v2 临时备注只保留「进程仍存活」的条目转槽位；
 /// 死进程备注是 v2 临时态的历史残留，直接丢弃，
 /// 避免首次打开出现幽灵“已关闭”槽位。已是 v3 的配置原样不动。
+/// 仅微信口径（存量数据均归属 wechat 分区，见模块头注释）。
 pub fn upgrade_legacy_remarks(
     app: &tauri::AppHandle,
+    profile_id: &str,
     live: &[crate::platform::ProcessIdentity],
 ) -> Result<(), String> {
-    with_config(app, |file| upgrade_legacy_remarks_at(file, live))
+    with_config(app, |file| {
+        upgrade_legacy_remarks_at(file, profile_id, live)
+    })
 }
 
 fn upgrade_legacy_remarks_at(
     file: &Path,
+    profile_id: &str,
     live: &[crate::platform::ProcessIdentity],
 ) -> Result<(), String> {
     let loaded = load_config(file)?;
@@ -502,7 +535,7 @@ fn upgrade_legacy_remarks_at(
         return Ok(());
     }
     let mut config = loaded.config;
-    let profile = config.wechat_mut();
+    let profile = config.profile_mut(profile_id);
     let old_slots = std::mem::take(&mut profile.windows_slots);
     let mut kept_slots = Vec::new();
     let mut kept_bindings = Vec::new();
@@ -547,29 +580,30 @@ mod tests {
 
     fn create_slot_with_binding(
         file: &Path,
+        profile_id: &str,
         name: &str,
         pid: u32,
         started_at: u64,
     ) -> Result<InstanceSlot, String> {
         let _guard = lock_config();
-        create_slot_with_binding_at(file, name, pid, started_at)
+        create_slot_with_binding_at(file, profile_id, name, pid, started_at)
     }
 
-    fn rename_slot(file: &Path, slot_id: &str, name: &str) -> Result<(), String> {
+    fn rename_slot(file: &Path, profile_id: &str, slot_id: &str, name: &str) -> Result<(), String> {
         let _guard = lock_config();
-        rename_slot_at(file, slot_id, name)
+        rename_slot_at(file, profile_id, slot_id, name)
     }
 
-    fn delete_slot(file: &Path, slot_id: &str) -> Result<(), String> {
+    fn delete_slot(file: &Path, profile_id: &str, slot_id: &str) -> Result<(), String> {
         let _guard = lock_config();
-        delete_slot_at(file, slot_id)
+        delete_slot_at(file, profile_id, slot_id)
     }
 
-    /// 测试用：在互斥区内追加一条槽位记录（并发写测试）
+    /// 测试用：在互斥区内追加一条槽位记录（并发写测试；固定 wechat 分区）
     fn add_slot_at(file: &Path, name: &str, pid: u32, started_at: u64) {
         let _guard = lock_config();
         let mut config = read_config(file).unwrap();
-        let profile = config.wechat_mut();
+        let profile = config.profile_mut("wechat");
         let number = profile
             .windows_slots
             .iter()
@@ -597,7 +631,7 @@ mod tests {
         let file = temp_config("missing");
         let config = read_config(&file).unwrap();
         assert_eq!(config.schema_version, SCHEMA_VERSION);
-        assert!(config.wechat().is_none());
+        assert!(config.profile("wechat").is_err());
     }
 
     #[test]
@@ -609,7 +643,7 @@ mod tests {
         )
         .unwrap();
         let config = read_config(&file).unwrap();
-        let wechat = config.wechat().unwrap();
+        let wechat = config.profile("wechat").unwrap();
         assert_eq!(wechat.main_alias.as_deref(), Some("工作号"));
         assert_eq!(wechat.windows_slots.len(), 1);
         assert_eq!(wechat.windows_slots[0].name, "旧备注");
@@ -639,7 +673,7 @@ mod tests {
         )
         .unwrap();
         let config = read_config(&file).unwrap();
-        let wechat = config.wechat().unwrap();
+        let wechat = config.profile("wechat").unwrap();
         assert_eq!(wechat.main_alias.as_deref(), Some("工作号"));
         assert_eq!(wechat.windows_slots.len(), 1);
         assert_eq!(wechat.windows_slots[0].number, 1);
@@ -652,6 +686,7 @@ mod tests {
         for i in 1..=50 {
             create_slot_with_binding(
                 &file,
+                "wechat",
                 &format!("槽位 {i}"),
                 1000 + i as u32,
                 2000 + i as u64,
@@ -660,7 +695,7 @@ mod tests {
         }
         let config = read_config(&file).unwrap();
         let numbers: Vec<u32> = config
-            .wechat()
+            .profile("wechat")
             .unwrap()
             .windows_slots
             .iter()
@@ -668,21 +703,41 @@ mod tests {
             .collect();
         assert_eq!(numbers.first(), Some(&1));
         assert_eq!(numbers.last(), Some(&50));
-        let error = create_slot_with_binding(&file, "第 51 个", 99, 100).unwrap_err();
+        let error = create_slot_with_binding(&file, "wechat", "第 51 个", 99, 100).unwrap_err();
         assert!(error.contains("上限"), "unexpected: {error}");
     }
 
     #[test]
     fn rename_empty_clears_name_and_delete_prunes_binding() {
         let file = temp_config("slot-rename");
-        let slot = create_slot_with_binding(&file, "客服A", 42, 43).unwrap();
-        rename_slot(&file, &slot.id, "  ").unwrap();
+        let slot = create_slot_with_binding(&file, "wechat", "客服A", 42, 43).unwrap();
+        rename_slot(&file, "wechat", &slot.id, "  ").unwrap();
         let config = read_config(&file).unwrap();
-        assert_eq!(config.wechat().unwrap().windows_slots[0].name, "");
-        delete_slot(&file, &slot.id).unwrap();
+        assert_eq!(config.profile("wechat").unwrap().windows_slots[0].name, "");
+        delete_slot(&file, "wechat", &slot.id).unwrap();
         let config = read_config(&file).unwrap();
-        assert!(config.wechat().unwrap().windows_slots.is_empty());
-        assert!(config.wechat().unwrap().slot_bindings.is_empty());
+        assert!(config.profile("wechat").unwrap().windows_slots.is_empty());
+        assert!(config.profile("wechat").unwrap().slot_bindings.is_empty());
+    }
+
+    #[test]
+    fn slot_ops_reject_foreign_profile_partition() {
+        // 归属校验：槽位存在于 wechat 分区时，用其他 profile id 改名/删除必须被拒，
+        // 且原槽位不受影响（防「传 profile B 的 id 删 profile A 的槽位」）
+        let file = temp_config("foreign");
+        let slot = create_slot_with_binding(&file, "wechat", "客服A", 42, 43).unwrap();
+        let err = rename_slot(&file, "sample", &slot.id, "改名").unwrap_err();
+        assert!(err.contains("不存在"), "unexpected: {err}");
+        let err = delete_slot(&file, "sample", &slot.id).unwrap_err();
+        assert!(err.contains("不存在"), "unexpected: {err}");
+        let config = read_config(&file).unwrap();
+        let wechat = config.profile("wechat").unwrap();
+        assert_eq!(wechat.windows_slots.len(), 1);
+        assert_eq!(wechat.windows_slots[0].name, "客服A");
+        // 正例：归属 profile 操作正常
+        rename_slot(&file, "wechat", &slot.id, "改名").unwrap();
+        delete_slot(&file, "wechat", &slot.id).unwrap();
+        assert!(config.profile("sample").is_err());
     }
 
     #[test]
@@ -726,6 +781,7 @@ mod tests {
         .unwrap();
         upgrade_legacy_remarks_at(
             &file,
+            "wechat",
             &[crate::platform::ProcessIdentity {
                 pid: 3,
                 started_at: 4,
@@ -733,16 +789,16 @@ mod tests {
         )
         .unwrap();
         let config = read_config(&file).unwrap();
-        let wechat = config.wechat().unwrap();
+        let wechat = config.profile("wechat").unwrap();
         assert_eq!(wechat.windows_slots.len(), 1);
         assert_eq!(wechat.windows_slots[0].name, "在线号");
         assert_eq!(wechat.slot_bindings[0].pid, 3);
         // 已是 v3 后再调用不再改动（即使传空存活表）
-        upgrade_legacy_remarks_at(&file, &[]).unwrap();
+        upgrade_legacy_remarks_at(&file, "wechat", &[]).unwrap();
         assert_eq!(
             read_config(&file)
                 .unwrap()
-                .wechat()
+                .profile("wechat")
                 .unwrap()
                 .windows_slots
                 .len(),
@@ -769,7 +825,7 @@ mod tests {
             handle.join().unwrap();
         }
         let config = read_config(&file).unwrap();
-        let slots = &config.wechat().unwrap().windows_slots;
+        let slots = &config.profile("wechat").unwrap().windows_slots;
         assert_eq!(slots.len(), 50);
         let unique: std::collections::BTreeSet<_> = slots.iter().map(|s| &s.name).collect();
         assert_eq!(unique.len(), 50, "records must not be overwritten");
