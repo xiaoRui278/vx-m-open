@@ -1,13 +1,13 @@
 //! 应用 Profile：把「某应用如何被多开」的参数从平台实现里抽出来，
 //! 形成『引擎（策略实现）+ profile（参数声明）』的结构。
 //!
-//! 本版本为 M6 引擎抽象的内部结构：只有内置微信 profile（Rust 常量），
-//! 不引入外部 profile 文件；JSON 加载、远程清单、多应用注册表是 v1.3+/v2.0 的事。
-
-use std::sync::LazyLock;
+//! 内置 profile 由 profiles/builtin/*.json 经 include_str! 编译加载
+//! （见 registry 模块：禁用字段扫描 → serde 反序列化 → validate）；
+//! 不引入外部 profile 文件；远程清单、多应用注册表是 v1.3+/v2.0 的事。
 
 use serde::{Deserialize, Serialize};
 
+pub mod registry;
 pub mod schema;
 pub mod strategy;
 
@@ -15,7 +15,7 @@ use schema::{LocalizedText, MacOsPlatform, WindowsPlatform};
 
 /// 一个可多开应用的完整参数声明
 #[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AppProfile {
     /// Schema 版本（当前恒 1，v2.0 开放外部 profile 时启用不兼容校验）
     pub schema_version: u32,
@@ -29,105 +29,9 @@ pub struct AppProfile {
     pub windows: Option<WindowsPlatform>,
 }
 
-/// 内置微信 profile 的参数逐项溯源：
-/// - macOS 侧来自 `platform/macos.rs` 原 `MAIN_APP_NAME` / `MAIN_BUNDLE_ID` /
-///   `MAIN_EXE_SUFFIX` 常量与搜索目录、Bundle 编号规则（start 2 起）、
-///   SIGTERM 宽限轮询（2000ms / 150ms × 13）
-/// - Windows 侧来自 `platform/windows.rs` 原 `EXE_NAMES` / `REG_SUBKEYS` /
-///   `DEFAULT_DIRS` / `WECHAT_MUTEX_MARKS` 常量与 WM_QUIT 宽限（2000ms）
-static WECHAT: LazyLock<AppProfile> = LazyLock::new(|| {
-    let profile = AppProfile {
-        schema_version: 1,
-        id: "wechat".into(),
-        name: LocalizedText {
-            zh: "微信".into(),
-            en: "WeChat".into(),
-        },
-        capabilities: schema::Capabilities {
-            can_create: true,
-            can_delete: true,
-            can_rebuild: true,
-            can_group: false,
-        },
-        macos: Some(MacOsPlatform {
-            detect: schema::MacOsDetect {
-                strategy: strategy::DetectStrategy::BundleScan,
-                app_names: vec!["WeChat.app".into()],
-                bundle_id_prefix: "com.tencent.xinWeChat".into(),
-                search_dirs: vec!["/Applications".into(), "~/Applications".into()],
-                executable_suffix: "/Contents/MacOS/WeChat".into(),
-                version_strategy: strategy::VersionStrategy::PlistKey,
-                version_key: "CFBundleShortVersionString".into(),
-            },
-            multi_instance: schema::MacMultiInstance {
-                strategy: strategy::MultiInstanceStrategy::Clone,
-                copy: schema::CopyConfig {
-                    strategy: strategy::CopyStrategy::ApfsClone,
-                    fallback: strategy::CopyStrategy::RecursiveCopy,
-                },
-                bundle_id_pattern: "com.tencent.xinWeChat{n}".into(),
-                bundle_id_start_at: 2,
-                display_name_keys: vec!["CFBundleName".into(), "CFBundleDisplayName".into()],
-                sign: strategy::SignStrategy::Adhoc,
-            },
-            launch: strategy::LaunchStrategy::OpenApp,
-            activate: strategy::ActivateStrategy::OpenApp,
-            terminate: schema::TerminateConfig {
-                strategy: strategy::TerminateStrategy::SigtermThenKill,
-                grace_ms: 2000,
-                poll_interval_ms: 150,
-                max_polls: 13,
-            },
-            delete: strategy::DeleteStrategy::MoveToTrash,
-            rebuild: strategy::RebuildStrategy::CloneReplace,
-        }),
-        windows: Some(WindowsPlatform {
-            detect: schema::WindowsDetect {
-                strategy: strategy::DetectStrategy::RegistryThenPaths,
-                exe_names: vec!["WeChat.exe".into(), "Weixin.exe".into()],
-                registry_keys: vec![
-                    "Software\\Tencent\\WeChat".into(),
-                    "Software\\Tencent\\Weixin".into(),
-                ],
-                install_path_value: "InstallPath".into(),
-                fallback_dirs: vec![
-                    "C:\\Program Files\\Tencent\\WeChat".into(),
-                    "C:\\Program Files\\Tencent\\Weixin".into(),
-                    "C:\\Program Files (x86)\\Tencent\\WeChat".into(),
-                ],
-                version_strategy: strategy::VersionStrategy::FileVersion,
-            },
-            multi_instance: schema::WindowsMultiInstance {
-                strategy: strategy::MultiInstanceStrategy::Mutex,
-                mutex_marks: vec![
-                    "WeChat_App_Instance".into(),
-                    "Weixin_App_Instance".into(),
-                    // 片段 3 已覆盖片段 1/2（3.x 实际名同时含三者）；单独列出是为了
-                    // 明确表达对 4.x 改名的兼容意图，勿当作冗余删除
-                    "App_Instance_Identity_Mutex".into(),
-                ],
-            },
-            launch: strategy::LaunchStrategy::SuspendedThenCloseMutex,
-            activate: strategy::ActivateStrategy::FocusWindowByPid,
-            // WM_QUIT 宽限 2000ms 由 WaitForSingleObject 单次等待实现，
-            // 无轮询节奏（poll 字段仅 SigtermThenKill 使用，置 0）
-            terminate: schema::TerminateConfig {
-                strategy: strategy::TerminateStrategy::TerminateProcess,
-                grace_ms: 2000,
-                poll_interval_ms: 0,
-                max_polls: 0,
-            },
-            delete: strategy::DeleteStrategy::Unsupported,
-            rebuild: strategy::RebuildStrategy::Unsupported,
-        }),
-    };
-    validate(&profile).expect("内置微信 profile 参数非法（编程错误）");
-    profile
-});
-
 /// 内置 profile 注册表。本版本只有微信；v2.0 演进为多 profile 查表。
 pub fn builtin() -> &'static AppProfile {
-    &WECHAT
+    registry::builtin()
 }
 
 /// 内部常量自检：必填字段非空、模式含编号占位。仅覆盖 profile 声明本身的
@@ -141,6 +45,26 @@ fn validate(p: &AppProfile) -> Result<(), String> {
     }
     if p.name.zh.trim().is_empty() || p.name.en.trim().is_empty() {
         return Err("name 中英文均不能为空".into());
+    }
+    // capabilities ↔ 平台策略交叉校验：声明了能力，就必须至少有一个平台块支持该操作；
+    // 两平台全不支持却声明 = 自相矛盾（canCreate 无策略对应物、canGroup 恒 false，均不校验）
+    if p.capabilities.can_delete
+        && p.macos
+            .iter()
+            .map(|m| m.delete)
+            .chain(p.windows.iter().map(|w| w.delete))
+            .all(|d| d == strategy::DeleteStrategy::Unsupported)
+    {
+        return Err("capabilities.canDelete=true 但所有平台块的 delete 均不支持".into());
+    }
+    if p.capabilities.can_rebuild
+        && p.macos
+            .iter()
+            .map(|m| m.rebuild)
+            .chain(p.windows.iter().map(|w| w.rebuild))
+            .all(|r| r == strategy::RebuildStrategy::Unsupported)
+    {
+        return Err("capabilities.canRebuild=true 但所有平台块的 rebuild 均不支持".into());
     }
     if let Some(m) = &p.macos {
         if m.multi_instance.strategy != strategy::MultiInstanceStrategy::Clone
@@ -287,6 +211,20 @@ mod tests {
                 can_group: false,
             }
         );
+    }
+
+    #[test]
+    fn reject_can_delete_without_platform_delete_support() {
+        // 两平台 delete 均 Unsupported 却声明 canDelete = 自相矛盾
+        let mut p = builtin().clone();
+        if let Some(m) = p.macos.as_mut() {
+            m.delete = strategy::DeleteStrategy::Unsupported;
+        }
+        if let Some(w) = p.windows.as_mut() {
+            w.delete = strategy::DeleteStrategy::Unsupported;
+        }
+        let err = validate(&p).unwrap_err();
+        assert!(err.contains("canDelete"), "实际错误：{err}");
     }
 
     #[test]

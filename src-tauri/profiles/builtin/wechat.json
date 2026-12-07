@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "id": "wechat",
+  "name": { "zh": "微信", "en": "WeChat" },
+  "capabilities": { "canCreate": true, "canDelete": true, "canRebuild": true, "canGroup": false },
+  "macos": {
+    "detect": {
+      "strategy": "bundleScan",
+      "appNames": ["WeChat.app"],
+      "bundleIdPrefix": "com.tencent.xinWeChat",
+      "searchDirs": ["/Applications", "~/Applications"],
+      "executableSuffix": "/Contents/MacOS/WeChat",
+      "versionStrategy": "plistKey",
+      "versionKey": "CFBundleShortVersionString"
+    },
+    "multiInstance": {
+      "strategy": "clone",
+      "copy": { "strategy": "apfsClone", "fallback": "recursiveCopy" },
+      "bundleIdPattern": "com.tencent.xinWeChat{n}",
+      "bundleIdStartAt": 2,
+      "displayNameKeys": ["CFBundleName", "CFBundleDisplayName"],
+      "sign": "adhoc"
+    },
+    "launch": "openApp",
+    "activate": "openApp",
+    "terminate": { "strategy": "sigtermThenKill", "graceMs": 2000, "pollIntervalMs": 150, "maxPolls": 13 },
+    "delete": "moveToTrash",
+    "rebuild": "cloneReplace"
+  },
+  "windows": {
+    "detect": {
+      "strategy": "registryThenPaths",
+      "exeNames": ["WeChat.exe", "Weixin.exe"],
+      "registryKeys": ["Software\\Tencent\\WeChat", "Software\\Tencent\\Weixin"],
+      "installPathValue": "InstallPath",
+      "fallbackDirs": [
+        "C:\\Program Files\\Tencent\\WeChat",
+        "C:\\Program Files\\Tencent\\Weixin",
+        "C:\\Program Files (x86)\\Tencent\\WeChat"
+      ],
+      "versionStrategy": "fileVersion"
+    },
+    "multiInstance": {
+      "strategy": "mutex",
+      "mutexMarks": ["WeChat_App_Instance", "Weixin_App_Instance", "App_Instance_Identity_Mutex"]
+    },
+    "launch": "suspendedThenCloseMutex",
+    "activate": "focusWindowByPid",
+    "terminate": { "strategy": "terminateProcess", "graceMs": 2000, "pollIntervalMs": 0, "maxPolls": 0 },
+    "delete": "unsupported",
+    "rebuild": "unsupported"
+  }
+}

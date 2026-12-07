@@ -1,8 +1,9 @@
 //! Profile 配置结构：按平台的强类型描述（字段对齐 profile 平台设计稿 §3.4，
 //! 但 detect 两平台字段不同，故拆分为 MacOsPlatform / WindowsPlatform 两个结构）。
 //!
-//! 本版本只有内置 Rust 常量，无外部 JSON 文件（loader / 远程清单是 v1.3+ 与 v2.0 的事）；
-//! serde derive 为 v2.0 序列化预留，命名 camelCase 与设计稿一致。
+//! 本版本内置 profile 由 profiles/builtin/*.json 经 include_str! 编译加载；
+//! 远程清单是 v1.3+ 与 v2.0 的事。serde derive 为 v2.0 序列化预留，
+//! 命名 camelCase 与设计稿一致；deny_unknown_fields 拒绝拼写错误的键。
 
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +12,7 @@ pub use crate::profiles::strategy::*;
 
 /// 展示名（i18n 后置到前端，这里只带语言键值）
 #[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LocalizedText {
     pub zh: String,
     pub en: String,
@@ -20,7 +21,7 @@ pub struct LocalizedText {
 // ---------- macOS（clone 模型） ----------
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MacOsDetect {
     pub strategy: DetectStrategy,
     /// 候选 .app 目录名（如 WeChat.app）
@@ -37,7 +38,7 @@ pub struct MacOsDetect {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CopyConfig {
     pub strategy: CopyStrategy,
     /// 首选策略不可用时的回退
@@ -45,7 +46,7 @@ pub struct CopyConfig {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MacMultiInstance {
     pub strategy: MultiInstanceStrategy,
     pub copy: CopyConfig,
@@ -59,7 +60,7 @@ pub struct MacMultiInstance {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MacOsPlatform {
     pub detect: MacOsDetect,
     pub multi_instance: MacMultiInstance,
@@ -73,7 +74,7 @@ pub struct MacOsPlatform {
 // ---------- Windows（mutex 模型） ----------
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WindowsDetect {
     pub strategy: DetectStrategy,
     /// 候选进程映像名（WeChat.exe 3.x / Weixin.exe 4.x）
@@ -88,7 +89,7 @@ pub struct WindowsDetect {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WindowsMultiInstance {
     pub strategy: MultiInstanceStrategy,
     /// 单实例互斥体名的宽松匹配片段（全部关闭，兼容 3.x/4.x 命名差异）
@@ -96,7 +97,7 @@ pub struct WindowsMultiInstance {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WindowsPlatform {
     pub detect: WindowsDetect,
     pub multi_instance: WindowsMultiInstance,
@@ -114,7 +115,7 @@ pub struct WindowsPlatform {
 /// 该操作（如 windows.delete != unsupported）&& 平台 template 提供该入口；
 /// capabilities 单独不构成显示条件，引擎侧仍会在操作层最终拒绝。
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Capabilities {
     /// 可创建新实例（macOS 新建副本 / Windows 启动新实例）
     pub can_create: bool,
@@ -128,7 +129,7 @@ pub struct Capabilities {
 
 /// 终止参数：策略 + 优雅退出宽限 + 宽限轮询节奏
 #[derive(Serialize, Deserialize, Clone, Copy, Debug)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TerminateConfig {
     pub strategy: TerminateStrategy,
     /// 优雅退出宽限毫秒数
