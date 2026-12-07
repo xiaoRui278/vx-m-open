@@ -35,7 +35,7 @@ pub enum MultiInstanceStrategy {
     Clone,
     /// Windows 互斥体模型：挂起启动 + 关闭单实例互斥体
     Mutex,
-    /// 应用原生可多开：直接启动，不做任何单实例处理（当前仅 Windows 测试 Profile 使用）
+    /// 应用原生可多开：直接启动，不做任何单实例处理（供 v1.6 后续测试 Profile / JSON 加载使用）
     None,
 }
 
@@ -65,7 +65,7 @@ pub enum LaunchStrategy {
     OpenApp,
     /// Windows：挂起启动 + 恢复后关闭单实例互斥体
     SuspendedThenCloseMutex,
-    /// 直接启动（配合多开策略 None；Windows 下 CreateProcess 风格启动）
+    /// 直接启动（配合多开策略 None；Windows 下 CreateProcess 风格启动；供 v1.6 后续测试 Profile / JSON 加载使用）
     Direct,
 }
 

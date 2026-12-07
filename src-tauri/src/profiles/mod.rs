@@ -141,9 +141,9 @@ fn validate(p: &AppProfile) -> Result<(), String> {
         {
             return Err("macOS 当前仅支持 Clone 多开 + OpenApp 启动/激活组合".into());
         }
-        if m.multi_instance.strategy == strategy::MultiInstanceStrategy::Clone
-            && (m.delete == strategy::DeleteStrategy::RemoveDir
-                || m.rebuild != strategy::RebuildStrategy::CloneReplace)
+        // 走到这里 strategy 必为 Clone（上一个 if 已排除其余组合）
+        if m.delete == strategy::DeleteStrategy::RemoveDir
+            || m.rebuild != strategy::RebuildStrategy::CloneReplace
         {
             return Err(
                 "macOS Clone 模型要求 rebuild=CloneReplace 且 delete 不得为 RemoveDir".into(),
@@ -190,6 +190,8 @@ fn validate(p: &AppProfile) -> Result<(), String> {
                 }
             }
             strategy::MultiInstanceStrategy::None => {
+                // 注意：引擎侧 Direct 启动实现落地前，JSON 加载管线不得放行
+                // 外部 profile 使用此值组合（本组合目前无使用方）。
                 if w.launch != strategy::LaunchStrategy::Direct {
                     return Err("Windows None 多开要求 launch=Direct".into());
                 }
@@ -248,18 +250,37 @@ mod tests {
         if let Some(m) = p.macos.as_mut() {
             m.multi_instance.strategy = strategy::MultiInstanceStrategy::None;
         }
-        assert!(validate(&p).is_err());
+        let err = validate(&p).unwrap_err();
+        assert!(err.contains("macOS"), "实际错误：{err}");
         let mut p = builtin().clone();
         // Windows + Clone 多开 = 不支持
         if let Some(w) = p.windows.as_mut() {
             w.multi_instance.strategy = strategy::MultiInstanceStrategy::Clone;
         }
-        assert!(validate(&p).is_err());
+        let err = validate(&p).unwrap_err();
+        assert!(err.contains("Windows 不支持 Clone"), "实际错误：{err}");
         let mut p = builtin().clone();
         // Windows None 多开但 launch 仍是关互斥体 = 不支持
         if let Some(w) = p.windows.as_mut() {
             w.multi_instance.strategy = strategy::MultiInstanceStrategy::None;
         }
-        assert!(validate(&p).is_err());
+        let err = validate(&p).unwrap_err();
+        assert!(err.contains("Direct"), "实际错误：{err}");
+    }
+
+    #[test]
+    fn accept_windows_none_direct_combo() {
+        // Windows None 多开 + Direct 启动的合法正组合必须放行
+        let mut p = builtin().clone();
+        if let Some(w) = p.windows.as_mut() {
+            w.multi_instance.strategy = strategy::MultiInstanceStrategy::None;
+            w.multi_instance.mutex_marks = vec![];
+            w.launch = strategy::LaunchStrategy::Direct;
+        }
+        assert_eq!(
+            p.windows.as_ref().unwrap().activate,
+            strategy::ActivateStrategy::FocusWindowByPid
+        );
+        validate(&p).unwrap();
     }
 }
