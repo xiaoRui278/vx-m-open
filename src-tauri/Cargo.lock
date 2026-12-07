@@ -4323,7 +4323,7 @@ dependencies = [
 
 [[package]]
 name = "vx-m-open"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "minisign-verify",
  "plist",
