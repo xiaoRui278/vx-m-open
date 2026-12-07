@@ -53,7 +53,7 @@ pub fn load_profile_json(json: &str) -> Result<AppProfile, String> {
     scan_forbidden_keys(&value)?;
     let profile: AppProfile =
         serde_json::from_value(value).map_err(|e| format!("Profile Schema 校验失败：{e}"))?;
-    super::validate(&profile)?;
+    super::validate(&profile).map_err(|e| format!("Profile 参数校验失败：{e}"))?;
     Ok(profile)
 }
 

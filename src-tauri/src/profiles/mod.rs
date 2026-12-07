@@ -29,13 +29,13 @@ pub struct AppProfile {
     pub windows: Option<WindowsPlatform>,
 }
 
-/// 内置 profile 注册表。本版本只有微信；v2.0 演进为多 profile 查表。
+/// 内置 profile 注册表。本版本只有微信；v1.7 多 profile 后演进为查表。
 pub fn builtin() -> &'static AppProfile {
     registry::builtin()
 }
 
-/// 内部常量自检：必填字段非空、模式含编号占位。仅覆盖 profile 声明本身的
-/// 完整性，不做外部输入校验（那是 v2.0 开放外部 profile 时的 schema 校验）。
+/// 加载管线第三段：schema 反序列化后的参数完整性与组合合法性校验，
+/// 内置 profile 与 v1.7 外部 profile 共用。
 fn validate(p: &AppProfile) -> Result<(), String> {
     if p.schema_version == 0 {
         return Err("schemaVersion 必须大于 0".into());
