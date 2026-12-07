@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "id": "sample",
+  "name": { "zh": "示例应用", "en": "Sample App" },
+  "capabilities": { "canCreate": true, "canDelete": true, "canRebuild": true, "canGroup": false },
+  "macos": {
+    "detect": {
+      "strategy": "bundleScan",
+      "appNames": ["TextEdit.app"],
+      "bundleIdPrefix": "com.apple.TextEdit",
+      "searchDirs": ["/System/Applications", "/Applications"],
+      "executableSuffix": "/Contents/MacOS/TextEdit",
+      "versionStrategy": "plistKey",
+      "versionKey": "CFBundleShortVersionString"
+    },
+    "multiInstance": {
+      "strategy": "clone",
+      "copy": { "strategy": "apfsClone", "fallback": "recursiveCopy" },
+      "bundleIdPattern": "com.vxmo.sample{n}",
+      "bundleIdStartAt": 2,
+      "displayNameKeys": ["CFBundleName", "CFBundleDisplayName"],
+      "sign": "adhoc"
+    },
+    "launch": "openApp",
+    "activate": "openApp",
+    "terminate": { "strategy": "sigtermThenKill", "graceMs": 2000, "pollIntervalMs": 150, "maxPolls": 13 },
+    "delete": "moveToTrash",
+    "rebuild": "cloneReplace"
+  },
+  "windows": {
+    "detect": {
+      "strategy": "registryThenPaths",
+      "exeNames": ["Notepad.exe"],
+      "registryKeys": ["Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\notepad.exe"],
+      "installPathValue": "(default)",
+      "fallbackDirs": ["C:\\Windows\\System32"],
+      "versionStrategy": "fileVersion"
+    },
+    "multiInstance": { "strategy": "none", "mutexMarks": [] },
+    "launch": "direct",
+    "activate": "focusWindowByPid",
+    "terminate": { "strategy": "terminateProcess", "graceMs": 2000, "pollIntervalMs": 0, "maxPolls": 0 },
+    "delete": "unsupported",
+    "rebuild": "unsupported"
+  }
+}

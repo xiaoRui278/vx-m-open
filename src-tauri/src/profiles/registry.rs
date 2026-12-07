@@ -22,6 +22,10 @@ use super::AppProfile;
 /// 内置微信 profile（编译期打进二进制，运行时解析校验）
 const WECHAT_JSON: &str = include_str!("../../profiles/builtin/wechat.json");
 
+/// 测试 Profile（仅 test/debug 构建注入；release 构建不存在，见 `builtin_sources`）
+#[cfg(any(test, debug_assertions))]
+const SAMPLE_JSON: &str = include_str!("../../profiles/test/sample.json");
+
 /// JSON 对象键的禁用精确匹配集（trim + 小写后整键比对，不做子串匹配，防误伤）
 const FORBIDDEN_KEYS: [&str; 5] = ["command", "args", "script", "env", "shell"];
 
@@ -73,7 +77,12 @@ static REGISTRY: LazyLock<HashMap<String, AppProfile>> = LazyLock::new(|| {
 });
 
 fn builtin_sources() -> Vec<(&'static str, &'static str)> {
-    vec![("wechat", WECHAT_JSON)]
+    // release 构建下 push 被 cfg 掉，mut 不再被使用（cargo check --release 实证）
+    #[cfg_attr(not(any(test, debug_assertions)), allow(unused_mut))]
+    let mut sources = vec![("wechat", WECHAT_JSON)];
+    #[cfg(any(test, debug_assertions))]
+    sources.push(("sample", SAMPLE_JSON));
+    sources
 }
 
 /// 按 id 查询内置 profile；未知 id 返回 None（调用方必须显式报错，禁止静默回退微信）
@@ -129,6 +138,68 @@ mod tests {
         assert!(
             load_profile_json(bad).is_err(),
             "未知字段应被 serde deny_unknown_fields 拒绝"
+        );
+    }
+
+    #[test]
+    fn sample_profile_only_in_test_or_dev() {
+        // test/debug 构建下 Registry 含 sample；release 构建只有 wechat
+        // （sample 由 cfg(any(test, debug_assertions)) 门控）。
+        // 本测试在 cargo test 下运行，此时 cfg(test) 成立，必须可见。
+        assert!(get("sample").is_some(), "测试构建应包含 sample profile");
+        assert!(get("wechat").is_some());
+        assert!(get("nonexistent").is_none(), "未知 id 必须返回 None");
+    }
+
+    #[test]
+    fn sample_validate_passes() {
+        let p = get("sample").unwrap();
+        super::super::validate(p).unwrap();
+    }
+
+    // ---- Task 3 审查移交的两个测试缺口 ----
+
+    #[test]
+    fn invalid_enum_value_rejected() {
+        // 枚举值非法（launch: "bogus" 无此变体）→ serde 反序列化错误路径
+        let bad = r#"{ "id": "x", "name": {"zh":"a","en":"b"}, "schemaVersion": 1,
+            "capabilities": {"canCreate":false,"canDelete":false,"canRebuild":false,"canGroup":false},
+            "macos": {
+                "detect": {"strategy":"bundleScan","appNames":["A.app"],"bundleIdPrefix":"c.x",
+                    "searchDirs":["/Applications"],"executableSuffix":"/Contents/MacOS/A",
+                    "versionStrategy":"plistKey","versionKey":"V"},
+                "multiInstance": {"strategy":"clone","copy":{"strategy":"apfsClone","fallback":"recursiveCopy"},
+                    "bundleIdPattern":"c.x{n}","bundleIdStartAt":2,"displayNameKeys":["CFBundleName"],"sign":"adhoc"},
+                "launch": "bogus",
+                "activate": "openApp",
+                "terminate": {"strategy":"sigtermThenKill","graceMs":2000,"pollIntervalMs":150,"maxPolls":13},
+                "delete": "moveToTrash",
+                "rebuild": "cloneReplace"
+            } }"#;
+        let err = load_profile_json(bad).unwrap_err();
+        assert!(err.contains("Schema 校验失败"), "实际错误：{err}");
+    }
+
+    #[test]
+    fn cross_validation_via_full_pipeline() {
+        // 交叉校验（canDelete=true 但全平台 delete=unsupported）经 load_profile_json 全管线触发
+        let bad = r#"{ "id": "x", "name": {"zh":"a","en":"b"}, "schemaVersion": 1,
+            "capabilities": {"canCreate":false,"canDelete":true,"canRebuild":false,"canGroup":false},
+            "windows": {
+                "detect": {"strategy":"registryThenPaths","exeNames":["A.exe"],
+                    "registryKeys":["Software\\A"],"installPathValue":"InstallPath",
+                    "fallbackDirs":["C:\\A"],"versionStrategy":"fileVersion"},
+                "multiInstance": {"strategy":"mutex","mutexMarks":["m"]},
+                "launch": "suspendedThenCloseMutex",
+                "activate": "focusWindowByPid",
+                "terminate": {"strategy":"terminateProcess","graceMs":2000,"pollIntervalMs":0,"maxPolls":0},
+                "delete": "unsupported",
+                "rebuild": "unsupported"
+            } }"#;
+        let err = load_profile_json(bad).unwrap_err();
+        assert!(
+            err.contains("canDelete"),
+            "交叉校验应经全管线触发并报 canDelete：{err}"
         );
     }
 }
