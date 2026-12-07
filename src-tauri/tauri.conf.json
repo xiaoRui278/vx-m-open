@@ -51,7 +51,8 @@
         "https://vxmo.cting.vip/latest.json",
         "https://github.com/xiaoRui278/vx-m-open/releases/latest/download/latest.json"
       ],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEEyNTkyOUMyOTgxOUE1NkUKUldSdXBSbVl3aWxab2pMclpzYlFrRGNDWmN6N0NBaFFzTFI1ZHhvMGJCdzFPd1pTOWcxelFGUGQK"
+      "requireSignedVersion": true,
+  "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEEyNTkyOUMyOTgxOUE1NkUKUldSdXBSbVl3aWxab2pMclpzYlFrRGNDWmN6N0NBaFFzTFI1ZHhvMGJCdzFPd1pTOWcxelFGUGQK"
     }
   }
 }

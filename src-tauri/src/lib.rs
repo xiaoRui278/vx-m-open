@@ -2,6 +2,7 @@ mod commands;
 mod config;
 mod platform;
 mod profiles;
+pub mod remote;
 
 #[cfg(test)]
 mod walkthrough;
@@ -12,6 +13,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
             commands::detect_wechat,
+            commands::check_remote_status,
             commands::list_launch_targets,
             commands::launch_instance,
             commands::activate_instance,

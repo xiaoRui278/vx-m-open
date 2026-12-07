@@ -435,7 +435,7 @@ const anyDialogOpen = computed(
       </button>
     </div>
 
-    <div v-if="store.busy && store.busyText" class="busy-line">
+    <div v-if="store.busy && store.busyText && store.updateProgress === null" class="busy-line">
       <span class="spinner"></span>{{ store.busyText }}
     </div>
 

@@ -42,3 +42,12 @@ export interface RemoteProfileStatus {
   status: RemoteProfileStatusLevel;
   message: RemoteLocalizedMessage | null;
 }
+
+/** 后端验签后的远程兼容状态快照（v1.5） */
+export interface RemoteStatusSnapshot {
+  statuses: Record<string, RemoteProfileStatus>;
+  /** fresh = 本次验签成功；cache = 落盘缓存；default = 从未成功（等价全 ok） */
+  source: "fresh" | "cache" | "default";
+  fetchedAt: number | null;
+  stale: boolean;
+}

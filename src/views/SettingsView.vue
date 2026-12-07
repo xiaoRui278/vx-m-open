@@ -46,6 +46,17 @@ async function updateNow() {
   }
 }
 
+/** 缓存来源时间展示（v1.5）：manifestFetchedAt 为 Unix 秒 */
+const remoteCacheDate = computed(() =>
+  store.manifestFetchedAt
+    ? new Date(store.manifestFetchedAt * 1000).toLocaleString(localeTimeTag())
+    : "—",
+);
+
+function localeTimeTag() {
+  return localStorage.getItem("vxm.locale") === "en" ? "en-US" : "zh-CN";
+}
+
 function openSite() {
   void openUrl(SITE_URL);
 }
@@ -133,6 +144,15 @@ const versionText = computed(() => {
         <span class="setting-key">{{ t("website") }}</span>
         <span class="setting-val">
           <button class="link-btn" @click="openSite">{{ SITE_URL }}</button>
+        </span>
+      </div>
+      <div class="setting-row">
+        <span class="setting-key">{{ t("remoteStatusKey") }}</span>
+        <span class="setting-val">
+          <template v-if="store.manifestSource === 'fresh'">{{ t("remoteSourceFresh") }}</template>
+          <template v-else-if="store.manifestSource === 'cache'">{{ t("remoteSourceCache", { date: remoteCacheDate }) }}</template>
+          <template v-else>{{ t("remoteSourceDefault") }}</template>
+          <span v-if="store.manifestStale" class="remote-stale">{{ t("remoteStale") }}</span>
         </span>
       </div>
       <div class="setting-row">

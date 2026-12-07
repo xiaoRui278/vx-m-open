@@ -136,6 +136,7 @@ const messages = {
     versionSuffixMac: "（macOS 副本管理）",
     versionSuffixWin: "（Windows 本体多开）",
     github: "GitHub",
+    starsOnGitHub: "GitHub 上的 Star 数",
     website: "官网",
     statementVal: "开源工具，不修改微信本体、不注入、不碰网络协议；非官方第三方工具，与腾讯无关，请遵守微信用户协议",
     statementWinVal:
@@ -167,7 +168,11 @@ const messages = {
     remoteDegraded: "微信兼容性降级：当前版本可能存在已知问题，功能仍可使用",
     remoteBroken: "当前微信版本与多开机制不兼容，已暂停新建实例，已有实例不受影响",
     remoteDisabled: "微信多开暂时不可用，操作入口已隐藏；已运行实例仍可激活和关闭",
-    manifestSource: "来源：远程兼容清单",
+    remoteStatusKey: "兼容状态",
+    remoteSourceFresh: "已同步远程清单",
+    remoteSourceCache: "来自 {date} 的缓存",
+    remoteSourceDefault: "尚未同步，使用内置默认",
+    remoteStale: "缓存已超过 7 天，建议联网刷新",
 
     // Toast / 状态（仅异步长任务完成与错误；可见结果静默——见 design.md）
     copyCreated: "副本「{name}」创建成功",
@@ -175,6 +180,17 @@ const messages = {
     rebuiltAll: "已重建 {n} 个副本",
     opFailed: "操作失败",
     winNoCopy: "Windows 端不支持副本操作",
+
+    // 首次使用风险确认
+    consentTitle: "使用须知与风险确认",
+    consentRisk:
+      "微信官方公告（2026-12-03）已明确将「账号多开」列为平台禁止行为，并依托技术识别机制开展专项清理。使用本工具多开微信可能触发风控，导致功能受限或封号，相关风险由你本人承担。",
+    consentNature:
+      "本工具为独立开源软件，与腾讯 / 微信无关；不修改微信本体、不注入、不接触登录凭证与聊天数据。",
+    consentUsage:
+      "请勿将本工具用于群控、批量营销、骚扰等违规用途；请遵守所在地区法律法规及微信用户协议。",
+    consentMore: "查看完整免责声明",
+    consentAccept: "我已知悉，同意并继续",
   },
   en: {
     navInstances: "Instances",
@@ -281,6 +297,7 @@ const messages = {
     versionSuffixMac: " (macOS copy management)",
     versionSuffixWin: " (Windows multi-instance)",
     github: "GitHub",
+    starsOnGitHub: "Stars on GitHub",
     website: "Website",
     statementVal:
       "Open-source tool. Never modifies WeChat, no injection, no network protocol access; Unofficial third-party tool, not affiliated with Tencent. Please follow the WeChat user agreement.",
@@ -311,13 +328,27 @@ const messages = {
     remoteDegraded: "WeChat compatibility degraded: known issues on this version, features remain usable",
     remoteBroken: "This WeChat version is incompatible with the multi-instance mechanism. Creating new instances is paused; existing ones are unaffected",
     remoteDisabled: "Multi-instance is temporarily unavailable; actions are hidden. Running instances can still be activated or closed",
-    manifestSource: "Source: remote compatibility manifest",
+    remoteStatusKey: "Compatibility Status",
+    remoteSourceFresh: "Synced from remote manifest",
+    remoteSourceCache: "Cached from {date}",
+    remoteSourceDefault: "Not synced yet; using built-in defaults",
+    remoteStale: "Cache older than 7 days; refresh when online",
 
     copyCreated: "Copy \"{name}\" created",
     rebuilt: "Copy rebuilt to the new version, no re-login needed",
     rebuiltAll: "Rebuilt {n} copies",
     opFailed: "Operation failed",
     winNoCopy: "Copy operations are not supported on Windows",
+
+    consentTitle: "Notice & Risk Acknowledgement",
+    consentRisk:
+      "WeChat's official notice (2026-12-03) explicitly lists multi-instance account use as a prohibited behavior and runs targeted enforcement via technical detection. Using this tool may trigger risk control and result in account restrictions or bans, entirely at your own risk.",
+    consentNature:
+      "This tool is an independent open-source project, not affiliated with Tencent / WeChat. It never modifies WeChat itself, performs no injection, and never touches login credentials or chat data.",
+    consentUsage:
+      "Do not use this tool for group control, bulk marketing, harassment or any other prohibited purposes. Comply with local laws and the WeChat user agreement.",
+    consentMore: "Read the full disclaimer",
+    consentAccept: "I acknowledge and agree",
   },
 } as const;
 

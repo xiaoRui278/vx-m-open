@@ -13,11 +13,22 @@ export interface DownloadProgress {
   percent: number;
 }
 
-/** 下载并安装更新，完成后自动重启应用。任何异常向上抛出由调用方提示降级 */
-export async function installUpdate(onProgress: (p: DownloadProgress) => void): Promise<void> {
+export interface InstallOptions {
+  /** 横幅版本；update.version 与其不一致时拒装（防通道分歧装错版本） */
+  expectedVersion: string;
+  onProgress: (p: DownloadProgress) => void;
+}
+
+/** 下载并安装更新，完成后自动重启。任何异常向上抛出由调用方提示降级 */
+export async function installUpdate(opts: InstallOptions): Promise<void> {
   if (!updaterAvailable) throw new Error("updater unavailable");
   const update: Update | null = await check({ timeout: 5000 });
   if (!update) throw new Error("no update available");
+  if (update.version !== opts.expectedVersion) {
+    throw new Error(
+      `更新通道版本（${update.version}）与提示版本（${opts.expectedVersion}）不一致，已拒绝安装`,
+    );
+  }
   let total = 0;
   let received = 0;
   await update.downloadAndInstall((event) => {
@@ -27,10 +38,12 @@ export async function installUpdate(onProgress: (p: DownloadProgress) => void): 
         break;
       case "Progress":
         received += event.data.chunkLength;
-        onProgress({ percent: total > 0 ? Math.min(99, Math.round((received / total) * 100)) : -1 });
+        opts.onProgress({
+          percent: total > 0 ? Math.min(99, Math.round((received / total) * 100)) : -1,
+        });
         break;
       case "Finished":
-        onProgress({ percent: 100 });
+        opts.onProgress({ percent: 100 });
         break;
     }
   });

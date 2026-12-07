@@ -5,6 +5,7 @@ import { useAppStore, GITHUB_URL, SITE_URL } from "./stores/appStore";
 import { icons } from "./icons";
 import { t } from "./i18n";
 import { initTheme } from "./prefs";
+import { hasConsented, acceptConsent } from "./consent";
 import { openUrl } from "./api";
 import logo from "./assets/logo.png";
 import InstancesView from "./views/InstancesView.vue";
@@ -42,6 +43,12 @@ function openReleasePage() {
 
 function openGitHub() {
   void openUrl(GITHUB_URL);
+}
+
+const DISCLAIMER_URL = `${GITHUB_URL}/blob/main/DISCLAIMER.md`;
+
+function openDisclaimer() {
+  void openUrl(DISCLAIMER_URL);
 }
 
 // 浏览器预览没有窗口 API，静默降级
@@ -102,6 +109,18 @@ const platformFoot = computed(
       <div class="sidebar-foot">
         <span>{{ platformFoot }}</span>
         <button
+          v-if="store.starsText"
+          class="star-pill"
+          type="button"
+          :title="t('starsOnGitHub')"
+          :aria-label="t('starsOnGitHub')"
+          @click="openGitHub"
+        >
+          <span aria-hidden="true" v-html="icons.github"></span>
+          {{ store.starsText }}
+        </button>
+        <button
+          v-else
           class="gh-btn"
           type="button"
           :title="t('github')"
@@ -116,12 +135,25 @@ const platformFoot = computed(
     <main class="app-main">
       <div v-if="store.updateAvailable && !updateDismissed" class="update-strip">
         <span aria-hidden="true" v-html="icons.alert"></span>
-        <span class="head-fill">{{ t("updateBanner", { version: store.updateVersion }) }}</span>
-        <button v-if="store.updateViaUpdater" class="btn sm" :disabled="updating || store.busy" @click="updateNow">
-          {{ t("updateInstallNow") }}
-        </button>
-        <button v-else class="btn sm" @click="openReleasePage">{{ t("updateDownload") }}</button>
-        <button class="dismiss" :aria-label="t('cancel')" @click="updateDismissed = true" v-html="icons.x"></button>
+        <!-- 下载中：横幅内联进度（v1.5），不可关闭；否则展示版本提示与动作按钮 -->
+        <template v-if="store.updateProgress !== null">
+          <span>{{
+            store.updateProgress >= 0
+              ? t("updateDownloading", { percent: store.updateProgress })
+              : t("updateDownloadingUnknown")
+          }}</span>
+          <div v-if="store.updateProgress >= 0" class="update-progress">
+            <div :style="{ transform: `scaleX(${Math.max(store.updateProgress, 4) / 100})` }"></div>
+          </div>
+        </template>
+        <template v-else>
+          <span class="head-fill">{{ t("updateBanner", { version: store.updateVersion }) }}</span>
+          <button v-if="store.updateViaUpdater" class="btn sm" :disabled="updating || store.busy" @click="updateNow">
+            {{ t("updateInstallNow") }}
+          </button>
+          <button v-else class="btn sm" @click="openReleasePage">{{ t("updateDownload") }}</button>
+        </template>
+        <button v-if="store.updateProgress === null" class="dismiss" :aria-label="t('cancel')" @click="updateDismissed = true" v-html="icons.x"></button>
       </div>
       <component :is="views[active]" />
     </main>
@@ -135,6 +167,23 @@ const platformFoot = computed(
     >
       <span aria-hidden="true" v-html="store.messageType === 'error' ? icons.alert : icons.check"></span>
       {{ store.message }}
+    </div>
+  </div>
+
+  <!-- 首次使用风险确认（不可关闭，同意前锁定全部功能） -->
+  <div v-if="!hasConsented" class="overlay">
+    <div class="dialog consent-dialog" role="dialog" aria-modal="true" :aria-label="t('consentTitle')">
+      <div class="dialog-badge" aria-hidden="true" v-html="icons.alert"></div>
+      <h3 class="dialog-title">{{ t("consentTitle") }}</h3>
+      <ul class="dialog-list">
+        <li>{{ t("consentRisk") }}</li>
+        <li>{{ t("consentNature") }}</li>
+        <li>{{ t("consentUsage") }}</li>
+      </ul>
+      <button class="dialog-link" type="button" @click="openDisclaimer">{{ t("consentMore") }}</button>
+      <div class="dialog-actions">
+        <button class="btn primary" @click="acceptConsent">{{ t("consentAccept") }}</button>
+      </div>
     </div>
   </div>
 </template>
