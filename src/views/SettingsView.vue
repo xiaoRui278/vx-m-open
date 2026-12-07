@@ -109,7 +109,7 @@ const versionText = computed(() => {
       </div>
       <div v-else class="setting-row">
         <span class="setting-key">{{ t("detectMethod") }}</span>
-        <span class="setting-val">{{ t("detectMethodVal", { method: t("detectMethodRegistry") }) }}</span>
+        <span class="setting-val">{{ t("detectMethodVal") }}</span>
       </div>
       <div v-if="isWindows" class="setting-row">
         <span class="setting-key">{{ t("dataLocation") }}</span>

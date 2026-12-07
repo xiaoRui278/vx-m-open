@@ -123,8 +123,7 @@ const messages = {
     copyLocation: "副本位置",
     copyLocationVal: "/Applications（无写入权限时自动回退 ~/Applications）",
     detectMethod: "检测方式",
-    detectMethodVal: "检测方式：{method}",
-    detectMethodRegistry: "注册表（Software\\Tencent\\Weixin），回退默认安装目录",
+    detectMethodVal: "注册表（Software\\Tencent\\Weixin），回退默认安装目录",
     dataLocation: "数据位置",
     dataLocationVal:
       "微信本体安装目录，多开实例共享本体、各自独立登录，无副本文件",
@@ -285,8 +284,7 @@ const messages = {
     copyLocation: "Copy Location",
     copyLocationVal: "/Applications (falls back to ~/Applications when not writable)",
     detectMethod: "Detection",
-    detectMethodVal: "Detect method: {method}",
-    detectMethodRegistry: "Registry (Software\\Tencent\\Weixin), falls back to default install dir",
+    detectMethodVal: "Registry (Software\\Tencent\\Weixin), falls back to default install dir",
     dataLocation: "Data Location",
     dataLocationVal:
       "WeChat install directory. Instances share the native app and log in independently, no copy files.",

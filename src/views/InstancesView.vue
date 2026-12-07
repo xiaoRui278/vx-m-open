@@ -20,6 +20,10 @@ const isWindows = sharedIsWindows;
 const remoteStatus = computed(() => store.wechatStatus);
 const createBlocked = computed(() => ["broken", "disabled"].includes(remoteStatus.value.status));
 const opsBlocked = computed(() => remoteStatus.value.status === "disabled");
+// 组合门控：门控规则 = Task 2 审查定案（能力开关 && 远程状态门控，平台 template 差异保留在各 v-if 原有前提里）；computed 收口 = Task 8 审查
+const canShowCreate = computed(() => !createBlocked.value && store.caps.canCreate);
+const canShowRebuild = computed(() => !opsBlocked.value && store.caps.canRebuild);
+const canShowDelete = computed(() => !opsBlocked.value && store.caps.canDelete);
 const remoteBannerKind = computed(() => (remoteStatus.value.status === "degraded" ? "warn" : "danger"));
 const remoteBannerText = computed(() => {
   const s = remoteStatus.value;
@@ -393,7 +397,7 @@ const anyDialogOpen = computed(
       <h1 class="page-title">{{ t("instancesTitle") }}</h1>
       <p class="page-sub">{{ isWindows ? t("instancesSubWin") : t("instancesSubMac") }}</p>
     </div>
-    <button v-if="!isWindows && !createBlocked && store.caps.canCreate" class="btn primary lg" :disabled="store.busy || anyDialogOpen" @click="openCreate">
+    <button v-if="!isWindows && canShowCreate" class="btn primary lg" :disabled="store.busy || anyDialogOpen" @click="openCreate">
       <span aria-hidden="true" v-html="icons.plus"></span>
       {{ t("createCopy") }}
     </button>
@@ -430,7 +434,7 @@ const anyDialogOpen = computed(
     <div v-if="!isWindows && outdatedCount" class="warn-strip">
       <span aria-hidden="true" v-html="icons.warn"></span>
       <span class="head-fill">{{ t("outdatedWarning", { n: outdatedCount }) }}</span>
-      <button v-if="!opsBlocked && store.caps.canRebuild" class="btn" :disabled="store.busy || anyDialogOpen" @click="openRebuildAll">
+      <button v-if="canShowRebuild" class="btn" :disabled="store.busy || anyDialogOpen" @click="openRebuildAll">
         {{ t("rebuildAll") }}
       </button>
     </div>
@@ -482,13 +486,13 @@ const anyDialogOpen = computed(
               </button>
             </template>
             <template v-if="!x.isMain">
-              <button v-if="x.outdated && !opsBlocked && store.caps.canRebuild" class="btn sm" :disabled="store.busy || anyDialogOpen" @click="openConfirm('rebuild', x)">
+              <button v-if="x.outdated && canShowRebuild" class="btn sm" :disabled="store.busy || anyDialogOpen" @click="openConfirm('rebuild', x)">
                 <span aria-hidden="true" v-html="icons.refresh"></span>{{ t("rebuild") }}
               </button>
               <button v-if="!opsBlocked" class="btn sm" :disabled="store.busy || anyDialogOpen" @click="openRename(x)">
                 <span aria-hidden="true" v-html="icons.pencil"></span>{{ t("rename") }}
               </button>
-              <button v-if="!opsBlocked && store.caps.canDelete" class="btn danger sm" :disabled="store.busy || anyDialogOpen" @click="openConfirm('delete', x)">
+              <button v-if="canShowDelete" class="btn danger sm" :disabled="store.busy || anyDialogOpen" @click="openConfirm('delete', x)">
                 <span aria-hidden="true" v-html="icons.trash"></span>{{ t("remove") }}
               </button>
             </template>
@@ -504,7 +508,7 @@ const anyDialogOpen = computed(
         <img class="empty-logo" :src="logo" alt="">
         <div class="empty-title">{{ t("emptyTitle") }}</div>
         <p class="empty-sub">{{ t("emptySub") }}</p>
-        <button v-if="!createBlocked && store.caps.canCreate" class="btn primary" :disabled="store.busy || anyDialogOpen" @click="openCreate">
+        <button v-if="canShowCreate" class="btn primary" :disabled="store.busy || anyDialogOpen" @click="openCreate">
           {{ t("createCopy") }}
         </button>
       </div>
@@ -528,7 +532,7 @@ const anyDialogOpen = computed(
           </div>
         </div>
         <div class="actions">
-          <button v-if="!createBlocked && store.caps.canCreate" class="btn primary lg" :disabled="store.busy || anyDialogOpen" @click="openLaunchNew">
+          <button v-if="canShowCreate" class="btn primary lg" :disabled="store.busy || anyDialogOpen" @click="openLaunchNew">
             <span v-if="store.busy" class="spinner"></span>
             <span v-else aria-hidden="true" v-html="icons.play"></span>
             {{ store.busy ? t("launching") : t("launchNew") }}
@@ -592,7 +596,7 @@ const anyDialogOpen = computed(
         <img class="empty-logo" :src="logo" alt="">
         <div class="empty-title">{{ t("winEmptyTitle") }}</div>
         <p class="empty-sub">{{ t("winEmptySub") }}</p>
-        <button v-if="!createBlocked && store.caps.canCreate" class="btn primary" :disabled="store.busy || anyDialogOpen" @click="openLaunchNew">
+        <button v-if="canShowCreate" class="btn primary" :disabled="store.busy || anyDialogOpen" @click="openLaunchNew">
           {{ t("launchNew") }}
         </button>
       </div>
