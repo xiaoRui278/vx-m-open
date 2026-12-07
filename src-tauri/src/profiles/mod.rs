@@ -278,11 +278,15 @@ mod tests {
 
     #[test]
     fn wechat_capabilities_declared() {
-        let c = &builtin().capabilities;
-        assert!(c.can_create);
-        assert!(c.can_delete);
-        assert!(c.can_rebuild);
-        assert!(!c.can_group); // 分组功能 v1.8 才有，字段先占位
+        assert_eq!(
+            builtin().capabilities,
+            schema::Capabilities {
+                can_create: true,
+                can_delete: true,
+                can_rebuild: true,
+                can_group: false,
+            }
+        );
     }
 
     #[test]

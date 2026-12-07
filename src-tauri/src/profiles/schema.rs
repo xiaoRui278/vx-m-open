@@ -109,8 +109,10 @@ pub struct WindowsPlatform {
 
 // ---------- 共享 ----------
 
-/// 前端能力开关：由 Profile 声明，UI 不再按平台/微信语义硬编码按钮显隐。
-/// 平台级差异（如 Windows 无副本）仍由引擎在操作层拒绝，这里只管按钮可见性。
+/// 前端能力开关：由 Profile 声明，UI 不再按微信语义硬编码按钮显隐。
+/// can_* 是 Profile 级粗粒度声明：按钮显隐 = capabilities && 对应平台块支持
+/// 该操作（如 windows.delete != unsupported）&& 平台 template 提供该入口；
+/// capabilities 单独不构成显示条件，引擎侧仍会在操作层最终拒绝。
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Capabilities {
