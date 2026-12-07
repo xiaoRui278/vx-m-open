@@ -10,22 +10,23 @@ use vx_m_open_lib::profiles::registry;
 fn dual_profiles_coexist() {
     let wechat = registry::get("wechat").expect("wechat 在册");
     let sample = registry::get("sample").expect("sample 在册（test/debug 构建注入）");
-    assert_ne!(wechat.id, sample.id);
     assert_eq!(wechat.id, "wechat");
     assert_eq!(sample.id, "sample");
 }
 
 #[test]
-fn unknown_profile_rejected_everywhere() {
-    assert!(registry::get("nope").is_none());
-    assert!(registry::get("").is_none());
+fn unknown_profile_ids_rejected() {
+    assert!(registry::get("nope").is_none(), "未知 id 必须返回 None");
+    assert!(registry::get("").is_none(), "空 id 必须返回 None");
 }
 
 #[test]
-fn capabilities_differ_declared_not_inferred() {
+fn capabilities_declared_not_inferred() {
     let w = registry::get("wechat").unwrap().capabilities;
     let s = registry::get("sample").unwrap().capabilities;
     // 能力来自 JSON 声明而非推断：两个 profile 均显式声明
-    assert!(w.can_create && s.can_create);
-    assert!(!w.can_group && !s.can_group);
+    assert!(w.can_create, "wechat.can_create 应为声明值 true");
+    assert!(s.can_create, "sample.can_create 应为声明值 true");
+    assert!(!w.can_group, "wechat.can_group 应为声明值 false");
+    assert!(!s.can_group, "sample.can_group 应为声明值 false");
 }

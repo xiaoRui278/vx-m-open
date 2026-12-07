@@ -315,13 +315,14 @@ fn write_config(file: &Path, config: &ConfigFile) -> Result<(), String> {
 pub fn main_alias(app: &tauri::AppHandle, profile_id: &str) -> Result<Option<String>, String> {
     with_config(app, |file| {
         let config = read_config(file)?;
-        Ok(main_alias_at(&config, profile_id))
+        Ok(main_alias_of(&config, profile_id))
     })
 }
 
-/// 读语义：按 profileId 取备注名；分区不存在（首次运行）视为无备注；兼容旧
-/// 版本可能已写入的 "WeChat" 备注：读取侧一并过滤（写入侧已拒绝该值）
-fn main_alias_at(config: &ConfigFile, profile_id: &str) -> Option<String> {
+/// 纯逻辑读变体（不做 IO，不吃锁/落盘）：按 profileId 取备注名；分区不存在
+/// （首次运行）视为无备注；兼容旧版本可能已写入的 "WeChat" 备注：读取侧一并
+/// 过滤（写入侧已拒绝该值）
+fn main_alias_of(config: &ConfigFile, profile_id: &str) -> Option<String> {
     config
         .profile(profile_id)
         .and_then(|p| p.main_alias.clone())
@@ -476,12 +477,12 @@ fn delete_slot_at(file: &Path, profile_id: &str, slot_id: &str) -> Result<(), St
 pub fn slot_snapshot(app: &tauri::AppHandle, profile_id: &str) -> Result<SlotSnapshot, String> {
     with_config(app, |file| {
         let config = read_config(file)?;
-        Ok(slot_snapshot_at(&config, profile_id))
+        Ok(slot_snapshot_of(&config, profile_id))
     })
 }
 
-/// 读语义：分区不存在（首次运行）返回空快照
-fn slot_snapshot_at(config: &ConfigFile, profile_id: &str) -> SlotSnapshot {
+/// 纯逻辑读变体（不做 IO，不吃锁/落盘）：分区不存在（首次运行）返回空快照
+fn slot_snapshot_of(config: &ConfigFile, profile_id: &str) -> SlotSnapshot {
     let profile = config.profile(profile_id).cloned().unwrap_or_default();
     SlotSnapshot {
         slots: profile.windows_slots,
@@ -651,19 +652,40 @@ mod tests {
         assert!(config.profile("wechat").is_none());
     }
 
+    /// 「分区缺失」兜底语义：无备注、空快照，不作为错误（wechat/sample 双 id
+    /// 各验一遍，顺带钉死读侧按 profileId 隔离）
+    fn assert_missing_partition_semantics(config: &ConfigFile) {
+        assert!(main_alias_of(config, "wechat").is_none());
+        assert!(main_alias_of(config, "sample").is_none());
+        for profile_id in ["wechat", "sample"] {
+            let snapshot = slot_snapshot_of(config, profile_id);
+            assert!(snapshot.slots.is_empty(), "{profile_id} 应返回空槽位快照");
+            assert!(
+                snapshot.bindings.is_empty(),
+                "{profile_id} 应返回空绑定快照"
+            );
+        }
+    }
+
     #[test]
-    fn alias_and_snapshot_fallback_when_partition_missing() {
-        let file = temp_config("no-partition");
+    fn alias_and_snapshot_fallback_when_file_missing() {
+        let file = temp_config("no-file");
         let config = read_config(&file).unwrap();
-        // 分区不存在（首次运行兜底语义）：无备注、空快照，不作为错误
-        assert!(main_alias_at(&config, "wechat").is_none());
-        let snapshot = slot_snapshot_at(&config, "wechat");
-        assert!(snapshot.slots.is_empty());
-        assert!(snapshot.bindings.is_empty());
+        assert_missing_partition_semantics(&config);
+    }
+
+    #[test]
+    fn alias_and_snapshot_fallback_when_no_partitions() {
+        // v3 文件存在但 profiles 空表：同样命中「分区缺失」兜底路径
+        let file = temp_config("no-partition");
+        fs::write(&file, r#"{"schemaVersion":3,"profiles":{}}"#).unwrap();
+        let config = read_config(&file).unwrap();
+        assert_missing_partition_semantics(&config);
     }
 
     #[test]
     fn alias_and_snapshot_return_existing_partition() {
+        // fixture 与 legacy 迁移测试逐字节相同：经 v1 迁移链到达「分区存在」状态
         let file = temp_config("has-partition");
         fs::write(
             &file,
@@ -671,13 +693,39 @@ mod tests {
         )
         .unwrap();
         let config = read_config(&file).unwrap();
-        assert_eq!(main_alias_at(&config, "wechat").as_deref(), Some("工作号"));
-        let snapshot = slot_snapshot_at(&config, "wechat");
+        assert_eq!(main_alias_of(&config, "wechat").as_deref(), Some("工作号"));
+        let snapshot = slot_snapshot_of(&config, "wechat");
         assert_eq!(snapshot.slots.len(), 1);
         assert_eq!(snapshot.slots[0].name, "旧备注");
         assert_eq!(snapshot.bindings.len(), 1);
         assert_eq!(snapshot.bindings[0].pid, 1);
         assert_eq!(snapshot.bindings[0].started_at, 2);
+        // 跨 profile 读隔离：仅有 wechat 数据时，sample 分区缺失读侧为空
+        assert!(main_alias_of(&config, "sample").is_none());
+        let sample_snapshot = slot_snapshot_of(&config, "sample");
+        assert!(sample_snapshot.slots.is_empty());
+        assert!(sample_snapshot.bindings.is_empty());
+    }
+
+    #[test]
+    fn main_alias_of_filters_blank_and_wechat_marker() {
+        // 读取侧过滤兜底：空白备注与 "WeChat" 标记值（大小写不敏感）均视为无备注
+        let file = temp_config("alias-filter");
+        fs::write(
+            &file,
+            r#"{"schemaVersion":3,"profiles":{"a":{"mainAlias":"   "},"b":{"mainAlias":"WeChat"},"c":{"mainAlias":"wechat"}}}"#,
+        )
+        .unwrap();
+        let config = read_config(&file).unwrap();
+        assert!(main_alias_of(&config, "a").is_none(), "空白备注应被过滤");
+        assert!(
+            main_alias_of(&config, "b").is_none(),
+            "标记值 WeChat 应被过滤"
+        );
+        assert!(
+            main_alias_of(&config, "c").is_none(),
+            "标记值匹配大小写不敏感"
+        );
     }
 
     #[test]
