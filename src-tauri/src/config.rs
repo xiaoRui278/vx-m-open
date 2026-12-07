@@ -315,13 +315,17 @@ fn write_config(file: &Path, config: &ConfigFile) -> Result<(), String> {
 pub fn main_alias(app: &tauri::AppHandle, profile_id: &str) -> Result<Option<String>, String> {
     with_config(app, |file| {
         let config = read_config(file)?;
-        // 分区不存在（首次运行）视为无备注；兼容旧版本可能已写入的 "WeChat"
-        // 备注：读取侧一并过滤（写入侧已拒绝该值）
-        Ok(config
-            .profile(profile_id)
-            .and_then(|p| p.main_alias.clone())
-            .filter(|s| !s.trim().is_empty() && !s.trim().eq_ignore_ascii_case("WeChat")))
+        Ok(main_alias_at(&config, profile_id))
     })
+}
+
+/// 读语义：按 profileId 取备注名；分区不存在（首次运行）视为无备注；兼容旧
+/// 版本可能已写入的 "WeChat" 备注：读取侧一并过滤（写入侧已拒绝该值）
+fn main_alias_at(config: &ConfigFile, profile_id: &str) -> Option<String> {
+    config
+        .profile(profile_id)
+        .and_then(|p| p.main_alias.clone())
+        .filter(|s| !s.trim().is_empty() && !s.trim().eq_ignore_ascii_case("WeChat"))
 }
 
 pub fn set_main_alias(app: &tauri::AppHandle, profile_id: &str, name: &str) -> Result<(), String> {
@@ -468,16 +472,21 @@ fn delete_slot_at(file: &Path, profile_id: &str, slot_id: &str) -> Result<(), St
     write_config(file, &config)
 }
 
-/// 当前槽位与绑定快照（Windows 列表合并用）；分区不存在（首次运行）返回空快照
+/// 当前槽位与绑定快照（Windows 列表合并用）
 pub fn slot_snapshot(app: &tauri::AppHandle, profile_id: &str) -> Result<SlotSnapshot, String> {
     with_config(app, |file| {
         let config = read_config(file)?;
-        let profile = config.profile(profile_id).cloned().unwrap_or_default();
-        Ok(SlotSnapshot {
-            slots: profile.windows_slots,
-            bindings: profile.slot_bindings,
-        })
+        Ok(slot_snapshot_at(&config, profile_id))
     })
+}
+
+/// 读语义：分区不存在（首次运行）返回空快照
+fn slot_snapshot_at(config: &ConfigFile, profile_id: &str) -> SlotSnapshot {
+    let profile = config.profile(profile_id).cloned().unwrap_or_default();
+    SlotSnapshot {
+        slots: profile.windows_slots,
+        bindings: profile.slot_bindings,
+    }
 }
 
 pub fn create_slot_with_binding(
@@ -640,6 +649,35 @@ mod tests {
         let config = read_config(&file).unwrap();
         assert_eq!(config.schema_version, SCHEMA_VERSION);
         assert!(config.profile("wechat").is_none());
+    }
+
+    #[test]
+    fn alias_and_snapshot_fallback_when_partition_missing() {
+        let file = temp_config("no-partition");
+        let config = read_config(&file).unwrap();
+        // 分区不存在（首次运行兜底语义）：无备注、空快照，不作为错误
+        assert!(main_alias_at(&config, "wechat").is_none());
+        let snapshot = slot_snapshot_at(&config, "wechat");
+        assert!(snapshot.slots.is_empty());
+        assert!(snapshot.bindings.is_empty());
+    }
+
+    #[test]
+    fn alias_and_snapshot_return_existing_partition() {
+        let file = temp_config("has-partition");
+        fs::write(
+            &file,
+            r#"{"main":"工作号","instances":[{"pid":1,"startedAt":2,"remark":"旧备注"}]}"#,
+        )
+        .unwrap();
+        let config = read_config(&file).unwrap();
+        assert_eq!(main_alias_at(&config, "wechat").as_deref(), Some("工作号"));
+        let snapshot = slot_snapshot_at(&config, "wechat");
+        assert_eq!(snapshot.slots.len(), 1);
+        assert_eq!(snapshot.slots[0].name, "旧备注");
+        assert_eq!(snapshot.bindings.len(), 1);
+        assert_eq!(snapshot.bindings[0].pid, 1);
+        assert_eq!(snapshot.bindings[0].started_at, 2);
     }
 
     #[test]

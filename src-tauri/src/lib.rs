@@ -1,7 +1,7 @@
 mod commands;
 mod config;
 mod platform;
-mod profiles;
+pub mod profiles;
 pub mod remote;
 
 #[cfg(test)]
