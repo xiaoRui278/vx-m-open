@@ -3,7 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import * as api from "../api";
 import { installUpdate, updaterAvailable } from "../updater";
 import { t } from "../i18n";
-import type { LaunchTarget, RemoteProfileStatus, WeChatInfo } from "../types";
+import type { LaunchTarget, ProfileCapabilities, ProfileTargets, RemoteProfileStatus, WeChatInfo } from "../types";
 import { inTauri } from "../api";
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -20,6 +20,8 @@ const MANIFEST_STATUSES = ["ok", "degraded", "broken", "disabled"];
 export const useAppStore = defineStore("app", {
   state: () => ({
     info: null as WeChatInfo | null,
+    /** 当前 Profile 元信息（含 capabilities）；v1.6 恒为 wechat */
+    profileInfo: null as ProfileTargets | null,
     targets: [] as LaunchTarget[],
     busy: false,
     busyText: "",
@@ -45,6 +47,17 @@ export const useAppStore = defineStore("app", {
     wechatStatus(state): RemoteProfileStatus {
       return state.profileStatus["wechat"] ?? { status: "ok", message: null };
     },
+    /** 当前 Profile 的能力开关；未取到（首次加载前/失败）视为全关，按钮按门控规则隐藏 */
+    caps(state): ProfileCapabilities {
+      return (
+        state.profileInfo?.capabilities ?? {
+          canCreate: false,
+          canDelete: false,
+          canRebuild: false,
+          canGroup: false,
+        }
+      );
+    },
     /** 侧边栏 star 徽章文案：110.9K / 987；未取到（失败或限流）为空 → 隐藏徽章回退图标 */
     starsText(state): string {
       const n = state.stars;
@@ -56,12 +69,13 @@ export const useAppStore = defineStore("app", {
   actions: {
     async refreshAll() {
       try {
-        const [info, targets] = await Promise.all([
-          api.detectWechat(),
-          api.listLaunchTargets(),
+        const [info, profile] = await Promise.all([
+          api.detectProfile("wechat"),
+          api.listLaunchTargets("wechat"),
         ]);
         this.info = info;
-        this.targets = targets;
+        this.profileInfo = profile;
+        this.targets = profile.targets;
       } catch (e) {
         this.showMessage(String(e), "error");
       }
@@ -91,58 +105,58 @@ export const useAppStore = defineStore("app", {
     },
     async launch(path: string, slotId?: string, name?: string) {
       await this.runLong(t("launching"), async () => {
-        await api.launchInstance(path, slotId, name);
+        await api.launchInstance("wechat", path, slotId, name);
       });
     },
     async activate(path: string, pid: number | null, startedAt: number | null) {
       try {
-        await api.activateInstance(path, pid, startedAt);
+        await api.activateInstance("wechat", path, pid, startedAt);
       } catch (e) {
         this.showMessage(String(e), "error");
       }
     },
     async terminate(pid: number, startedAt: number) {
       await this.runLong(t("close"), async () => {
-        await api.terminateInstance(pid, startedAt);
+        await api.terminateInstance("wechat", pid, startedAt);
       });
     },
     async renameCopy(path: string, newName: string) {
       await this.runLong(t("saving"), async () => {
-        await api.renameCopy(path, newName);
+        await api.renameCopy("wechat", path, newName);
       });
     },
     async deleteCopy(path: string) {
       await this.runLong(t("deleting"), async () => {
-        await api.deleteCopy(path);
+        await api.deleteCopy("wechat", path);
       });
     },
     async rebuildCopy(path: string) {
       await this.runLong(t("rebuilding"), async () => {
-        await api.rebuildCopy(path);
+        await api.rebuildCopy("wechat", path);
         this.showMessage(t("rebuilt"), "info");
       });
     },
     async setMainAlias(name: string) {
       await this.runLong(t("saving"), async () => {
-        await api.setMainAlias(name);
+        await api.setMainAlias("wechat", name);
       });
     },
     /** 重命名 Windows 实例槽位（关闭后仍保留） */
     async renameInstanceSlot(slotId: string, name: string) {
       await this.runLong(t("saving"), async () => {
-        await api.renameInstanceSlot(slotId, name);
+        await api.renameInstanceSlot("wechat", slotId, name);
       });
     },
     /** 删除已关闭的实例槽位（仅本工具内记录） */
     async deleteInstanceSlot(slotId: string) {
       await this.runLong(t("deleting"), async () => {
-        await api.deleteInstanceSlot(slotId);
+        await api.deleteInstanceSlot("wechat", slotId);
       });
     },
     /** 把未关联的运行进程保存为实例槽位 */
     async adoptInstance(pid: number, startedAt: number) {
       await this.runLong(t("saving"), async () => {
-        await api.adoptInstance(pid, startedAt);
+        await api.adoptInstance("wechat", pid, startedAt);
       });
     },
     /** 启动时读取应用版本并检查官网最新版本 */

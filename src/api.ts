@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { LaunchTarget, RemoteStatusSnapshot, WeChatInfo } from "./types";
+import type { LaunchTarget, ProfileTargets, RemoteStatusSnapshot, WeChatInfo } from "./types";
 import { isWindows } from "./platform";
 
 /* —— 浏览器预览夹具（pnpm dev 用普通浏览器直接查看 UI；Tauri 内零影响）—— */
@@ -135,10 +135,19 @@ const MOCK_WECHAT_WIN: WeChatInfo = {
 async function previewInvoke<T>(cmd: string): Promise<T> {
   await new Promise((r) => setTimeout(r, 150));
   switch (cmd) {
-    case "detect_wechat":
+    case "detect_profile":
       return (isWindows ? MOCK_WECHAT_WIN : MOCK_WECHAT) as T;
-    case "list_launch_targets":
-      return (isWindows ? MOCK_WIN_TARGETS : MOCK_TARGETS_MAC) as T;
+    case "list_launch_targets": {
+      const targets = (isWindows ? MOCK_WIN_TARGETS : MOCK_TARGETS_MAC) as LaunchTarget[];
+      const mock: ProfileTargets = {
+        profileId: "wechat",
+        profileNameZh: "微信",
+        profileNameEn: "WeChat",
+        capabilities: { canCreate: true, canDelete: true, canRebuild: true, canGroup: false },
+        targets,
+      };
+      return mock as T;
+    }
     case "rebuild_all":
       return 2 as T;
     case "check_remote_status":
@@ -157,44 +166,47 @@ const call = inTauri
   ? invoke
   : (((cmd: string) => previewInvoke(cmd)) as unknown as typeof invoke);
 
-export const detectWechat = () => call<WeChatInfo>("detect_wechat");
+export const detectProfile = (profileId: string) => call<WeChatInfo>("detect_profile", { profileId });
 
 export const checkRemoteStatus = () =>
   call<RemoteStatusSnapshot>("check_remote_status");
 
-export const listLaunchTargets = () => call<LaunchTarget[]>("list_launch_targets");
+export const listLaunchTargets = (profileId: string) =>
+  call<ProfileTargets>("list_launch_targets", { profileId });
 
-export const launchInstance = (path: string, slotId?: string, name?: string) =>
-  call<void>("launch_instance", { path, slotId: slotId ?? undefined, name: name ?? undefined });
+export const launchInstance = (profileId: string, path: string, slotId?: string, name?: string) =>
+  call<void>("launch_instance", { profileId, path, slotId: slotId ?? undefined, name: name ?? undefined });
 
-export const activateInstance = (path: string, pid: number | null, startedAt: number | null) =>
-  call<void>("activate_instance", { path, pid: pid ?? undefined, startedAt: startedAt ?? undefined });
+export const activateInstance = (profileId: string, path: string, pid: number | null, startedAt: number | null) =>
+  call<void>("activate_instance", { profileId, path, pid: pid ?? undefined, startedAt: startedAt ?? undefined });
 
-export const terminateInstance = (pid: number, startedAt: number) =>
-  call<void>("terminate_instance", { pid, startedAt });
+export const terminateInstance = (profileId: string, pid: number, startedAt: number) =>
+  call<void>("terminate_instance", { profileId, pid, startedAt });
 
-export const generateCopy = (name: string) =>
-  call<void>("generate_copy", { name });
+export const generateCopy = (profileId: string, name: string) =>
+  call<void>("generate_copy", { profileId, name });
 
-export const renameCopy = (path: string, newName: string) =>
-  call<void>("rename_copy", { path, newName });
+export const renameCopy = (profileId: string, path: string, newName: string) =>
+  call<void>("rename_copy", { profileId, path, newName });
 
-export const deleteCopy = (path: string) => call<void>("delete_copy", { path });
+export const deleteCopy = (profileId: string, path: string) =>
+  call<void>("delete_copy", { profileId, path });
 
-export const rebuildCopy = (path: string) => call<void>("rebuild_copy", { path });
+export const rebuildCopy = (profileId: string, path: string) =>
+  call<void>("rebuild_copy", { profileId, path });
 
-export const setMainAlias = (name: string) =>
-  call<void>("set_main_alias", { name });
+export const setMainAlias = (profileId: string, name: string) =>
+  call<void>("set_main_alias", { profileId, name });
 
-export const renameInstanceSlot = (slotId: string, name: string) =>
-  call<void>("rename_instance_slot", { slotId, name });
+export const renameInstanceSlot = (profileId: string, slotId: string, name: string) =>
+  call<void>("rename_instance_slot", { profileId, slotId, name });
 
-export const deleteInstanceSlot = (slotId: string) =>
-  call<void>("delete_instance_slot", { slotId });
+export const deleteInstanceSlot = (profileId: string, slotId: string) =>
+  call<void>("delete_instance_slot", { profileId, slotId });
 
-export const adoptInstance = (pid: number, startedAt: number) =>
-  call<void>("adopt_instance", { pid, startedAt });
+export const adoptInstance = (profileId: string, pid: number, startedAt: number) =>
+  call<void>("adopt_instance", { profileId, pid, startedAt });
 
-export const rebuildAll = () => call<number>("rebuild_all");
+export const rebuildAll = (profileId: string) => call<number>("rebuild_all", { profileId });
 
 export const openUrl = (url: string) => call<void>("open_url", { url });
