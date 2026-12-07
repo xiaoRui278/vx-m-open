@@ -22,6 +22,8 @@ pub struct AppProfile {
     /// Profile 唯一标识（如 "wechat"），LaunchTarget.profileId 使用
     pub id: String,
     pub name: LocalizedText,
+    /// 前端能力开关（UI 按此渲染按钮，不再硬编码）
+    pub capabilities: schema::Capabilities,
     /// 平台参数声明；某平台无实现时为 None
     pub macos: Option<MacOsPlatform>,
     pub windows: Option<WindowsPlatform>,
@@ -40,6 +42,12 @@ static WECHAT: LazyLock<AppProfile> = LazyLock::new(|| {
         name: LocalizedText {
             zh: "微信".into(),
             en: "WeChat".into(),
+        },
+        capabilities: schema::Capabilities {
+            can_create: true,
+            can_delete: true,
+            can_rebuild: true,
+            can_group: false,
         },
         macos: Some(MacOsPlatform {
             detect: schema::MacOsDetect {
@@ -266,6 +274,15 @@ mod tests {
         }
         let err = validate(&p).unwrap_err();
         assert!(err.contains("Direct"), "实际错误：{err}");
+    }
+
+    #[test]
+    fn wechat_capabilities_declared() {
+        let c = &builtin().capabilities;
+        assert!(c.can_create);
+        assert!(c.can_delete);
+        assert!(c.can_rebuild);
+        assert!(!c.can_group); // 分组功能 v1.8 才有，字段先占位
     }
 
     #[test]

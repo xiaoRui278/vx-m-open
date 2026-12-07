@@ -109,6 +109,21 @@ pub struct WindowsPlatform {
 
 // ---------- 共享 ----------
 
+/// 前端能力开关：由 Profile 声明，UI 不再按平台/微信语义硬编码按钮显隐。
+/// 平台级差异（如 Windows 无副本）仍由引擎在操作层拒绝，这里只管按钮可见性。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Capabilities {
+    /// 可创建新实例（macOS 新建副本 / Windows 启动新实例）
+    pub can_create: bool,
+    /// 可删除实例（macOS 删除副本）
+    pub can_delete: bool,
+    /// 可重建实例（macOS 版本落后重建）
+    pub can_rebuild: bool,
+    /// 可分组管理（v1.8 托盘/分组预留，当前恒 false）
+    pub can_group: bool,
+}
+
 /// 终止参数：策略 + 优雅退出宽限 + 宽限轮询节奏
 #[derive(Serialize, Deserialize, Clone, Copy, Debug)]
 #[serde(rename_all = "camelCase")]
