@@ -801,6 +801,7 @@ fn sign_app(app: &Path, sign: SignStrategy) -> PlatformResult<()> {
 /// on_step 在每个大步骤完成时回调（1=复制 2=改 Bundle ID 3=重签名），
 /// 供上层 emit 进度事件给前端逐步点亮。
 /// ElectronPatch 策略为 4 步：1=复制 2=补丁/封堵 3=改 Bundle ID 4=重签名。
+/// 前端对应标签表见 src/views/InstancesView.vue stepKeys（按 profileId 分档）。
 pub fn generate_with_progress(
     name: &str,
     on_step: &dyn Fn(u32),

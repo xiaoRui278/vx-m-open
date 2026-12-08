@@ -39,7 +39,7 @@ const messages = {
     appMissingWinHint: "请确认{name}已安装（默认安装目录或注册表指定路径）",
 
     // 应用切换器（v1.7）：激活 profile 未声明当前平台时的引导态
-    profileUnsupported: "{name} 多开暂不支持当前平台，试点中",
+    profileUnsupported: "{name}多开即将支持当前平台",
 
     // 实例（macOS）
     copiesLabel: "实例",
@@ -49,7 +49,6 @@ const messages = {
     emptyTitle: "还没有任何实例",
     emptySub: "创建第一个副本，即可用另一个账号同时登录{name}",
     main: "主程序",
-    wechat: "微信",
     copy: "副本",
     outdatedHint: "{name}升级后需重建副本",
     launch: "启动",
@@ -213,7 +212,7 @@ const messages = {
     appMissingMacHint: "Make sure {name} is installed in /Applications",
     appMissingWinHint: "Make sure {name} is installed (default directory or registry path)",
 
-    profileUnsupported: "{name} multi-instance is not yet supported on this platform (pilot)",
+    profileUnsupported: "Multi-instance for {name} is coming soon to this platform",
 
     copiesLabel: "Instances",
     createCopy: "Create Copy",
@@ -222,7 +221,6 @@ const messages = {
     emptyTitle: "No instances yet",
     emptySub: "Create your first copy to sign in to {name} with another account",
     main: "Main",
-    wechat: "WeChat",
     copy: "Copy",
     outdatedHint: "Rebuild required after {name} update",
     launch: "Launch",

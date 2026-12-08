@@ -425,6 +425,7 @@ const activeSupported = computed(() => store.activeSupported);
       :class="{ active: p.profileId === store.activeProfileId, unsupported: !p.availableOnCurrentPlatform }"
       :data-profile-id="p.profileId"
       :aria-current="p.profileId === store.activeProfileId ? 'page' : undefined"
+      :disabled="store.busy || anyDialogOpen"
       @click="store.switchProfile(p.profileId)"
     >
       {{ locale === "en" ? p.nameEn : p.nameZh }}
