@@ -902,7 +902,7 @@ fn generate_one(
         // ElectronPatch：marker 写 Resources（外层非 deep 重签要求 Contents 根无未签名子组件）
         write_owner_marker(dest, bundle_id, true)?;
         on_step(3);
-        macos_patch::sign_layered(dest)?;
+        macos_patch::sign_layered(dest, &mi.updater_paths)?;
         on_step(4);
     } else {
         // 微信路径原样（--deep），零改动

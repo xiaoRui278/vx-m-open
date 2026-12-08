@@ -7,6 +7,11 @@
 //! 内存策略：Electron 应用的 framework 单文件可达 272MB（飞书 Electron
 //! Framework 即如此），因此遍历时只读前 4 字节判 Mach-O 魔数，仅对魔数
 //! 命中的文件才整读进内存做扫描替换，其余文件零成本跳过。
+//!
+//! 签名策略：统一「签名对象」模型——嵌套 bundle 与 bundle 外的松散
+//! Mach-O（如飞书 Lark Framework/Versions/*/Libraries/*.dylib，不在任何
+//! 嵌套 bundle 内，漏签则运行时加载即 SIGKILL Code Signature Invalid）
+//! 合并按路径深度降序逐个 ad-hoc 签名，最后签外层 app。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -169,17 +174,107 @@ fn collect_nested_bundles(app: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// 逐层 ad-hoc 重签：先签嵌套 bundle（深度降序），最后签外层。
-/// 不用 --deep：--deep 的嵌套签名顺序不可控且会覆盖嵌套 bundle 的
-/// 权限/entitlements，逐层显式签名是 Electron 应用重签的正确姿势。
-pub fn sign_layered(app: &Path) -> PlatformResult<()> {
+/// 主可执行路径捷径推导（避免引入 plist 解析依赖）：
+/// - `.app`：`<bundle>/Contents/MacOS/<bundle 名去 .app>`（Electron 及主流
+///   应用约定，主可执行名 = bundle 名）
+/// - `.framework`：`<bundle>/Versions/<真实版本目录>/<framework 名去
+///   .framework>`，跳过 Current 符号链接用真实版本目录；多版本目录命中
+///   则全部返回（旧版本目录的可执行不再被加载，排除无害）
+///
+/// 推导出的路径不存在（命名不符合约定）→ 返回空，保守起见不排除该
+/// bundle 的任何 Mach-O：多签一次无害，漏签 = 运行时 Invalid Page。
+fn bundle_main_execs(bundle: &Path) -> Vec<PathBuf> {
+    let Some(ext) = bundle.extension().and_then(|e| e.to_str()) else {
+        return Vec::new();
+    };
+    let Some(stem) = bundle.file_stem().and_then(|s| s.to_str()) else {
+        return Vec::new();
+    };
+    match ext {
+        "app" => {
+            let exec = bundle.join("Contents/MacOS").join(stem);
+            if exec.is_file() {
+                vec![exec]
+            } else {
+                Vec::new()
+            }
+        }
+        "framework" => {
+            let mut found = Vec::new();
+            let Ok(entries) = fs::read_dir(bundle.join("Versions")) else {
+                return found;
+            };
+            for entry in entries.flatten() {
+                // DirEntry::file_type 不跟随符号链接：Current 被正确跳过
+                let Ok(ft) = entry.file_type() else { continue };
+                if ft.is_symlink() || !ft.is_dir() {
+                    continue;
+                }
+                let candidate = entry.path().join(stem);
+                if candidate.is_file() {
+                    found.push(candidate);
+                }
+            }
+            found
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// 统一「签名对象」收集：嵌套 bundle + 松散 Mach-O 混合，按路径组件
+/// 深度降序（同级字典序）排列。松散 Mach-O = Contents 全树魔数命中的
+/// 文件（不在任何嵌套 bundle 的签名覆盖内，如飞书 Lark Framework 的
+/// Libraries/*.dylib），排除两类：
+/// ① 各 bundle 的主可执行文件（含外层 app）——bundle 签名时覆盖；
+/// ② 已被 block_updaters 封堵的更新器——不再运行，无需签名。
+/// 关键不变量：bundle 内的松散 dylib 必须先于该 bundle 签名——深度
+/// 降序天然满足（dylib 比其所在 bundle 深）；外层 app 由 sign_layered
+/// 最后单独签，不进清单。
+fn collect_sign_targets(app: &Path, updater_paths: &[String]) -> std::io::Result<Vec<PathBuf>> {
+    let bundles = collect_nested_bundles(app);
+
+    // 排除集：已封堵 updater（block_updaters 同款 app.join 相对路径）+
+    // 主可执行捷径命中（嵌套 bundle + 外层 app）
+    let mut excluded: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    for rel in updater_paths {
+        excluded.insert(app.join(rel));
+    }
+    let mut exec_sources: Vec<&Path> = bundles.iter().map(|p| p.as_path()).collect();
+    exec_sources.push(app);
+    for bundle in &exec_sources {
+        for exec in bundle_main_execs(bundle) {
+            excluded.insert(exec);
+        }
+    }
+
+    let mut targets: Vec<PathBuf> = Vec::new();
+    collect_macho_files(&app.join("Contents"), &mut targets)?;
+    targets.retain(|p| !excluded.contains(p));
+    targets.extend(bundles);
+    // 深度降序 = 先签最深的对象；同级按路径字典序保证确定性
+    targets.sort_by(|a, b| {
+        b.components()
+            .count()
+            .cmp(&a.components().count())
+            .then_with(|| a.cmp(b))
+    });
+    Ok(targets)
+}
+
+/// 逐层 ad-hoc 重签：先签所有松散 Mach-O 与嵌套 bundle（统一签名对象，
+/// 深度降序），最后签外层。不用 --deep：--deep 的嵌套签名顺序不可控且
+/// 会覆盖嵌套 bundle 的权限/entitlements，逐层显式签名是 Electron 应用
+/// 重签的正确姿势。
+pub fn sign_layered(app: &Path, updater_paths: &[String]) -> PlatformResult<()> {
     // 走查注入：与 macos.rs sign_app 的 VXMO_WALKTHROUGH_FAIL_SIGN 同款语义
     //（环境变量存在时返回错误模拟签名失败），供走查测试覆盖 ElectronPatch 管线
     if std::env::var("VXMO_WALKTHROUGH_FAIL_SIGN").is_ok() {
         return Err("模拟签名失败（走查注入）".into());
     }
-    for bundle in collect_nested_bundles(app) {
-        codesign_no_deep(&bundle)?;
+    for target in
+        collect_sign_targets(app, updater_paths).map_err(|e| format!("遍历副本文件失败：{e}"))?
+    {
+        codesign_no_deep(&target)?;
     }
     codesign_no_deep(app)
 }
@@ -381,6 +476,117 @@ mod tests {
         assert_eq!(names, vec!["B.app", "A.framework", "C.app"]);
     }
 
+    /// 统一签名对象：bundle 内松散 dylib（如飞书 Lark Framework 的
+    /// Libraries/*.dylib）必须进签名清单且先于其所在 bundle——否则补丁后
+    /// 无签名，运行时加载即 Invalid Page 崩溃（v1.7.0 飞书真机实测）。
+    #[test]
+    fn sign_targets_include_loose_dylibs_deepest_first() {
+        let temp = TempDir::new("sign-targets");
+        let app = temp.path().join("Lark.app");
+        let fw_a = app.join("Contents/Frameworks/A.framework");
+        let b_app = fw_a.join("Versions/A/Resources/B.app");
+        let libx = fw_a.join("Versions/A/Libraries/libx.dylib");
+        let c_app = app.join("Contents/PlugIns/C.app");
+        fs::create_dir_all(&b_app).unwrap();
+        fs::create_dir_all(&c_app).unwrap();
+        write_file(&libx, &macho_magic_bytes());
+
+        let targets = collect_sign_targets(&app, &[]).expect("收集签名对象应成功");
+        let names: Vec<String> = targets
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        let pos_lib = names
+            .iter()
+            .position(|n| n == "libx.dylib")
+            .expect("松散 dylib 必须在签名清单中");
+        let pos_b = names.iter().position(|n| n == "B.app").unwrap();
+        let pos_a = names.iter().position(|n| n == "A.framework").unwrap();
+        let pos_c = names.iter().position(|n| n == "C.app").unwrap();
+        // 关键不变量：libx.dylib 与 B.app（等深内层）先于 A.framework
+        assert!(pos_lib < pos_a);
+        assert!(pos_b < pos_a);
+        // libx.dylib 与 B.app 等深，同级按路径字典序：Libraries < Resources
+        assert!(pos_lib < pos_b);
+        // A.framework 与 C.app 同层，Frameworks < PlugIns
+        assert!(pos_a < pos_c);
+    }
+
+    /// 主可执行排除：符合命名约定的 app/framework 主可执行由 bundle 签名
+    /// 覆盖，不得重复出现在松散清单；已封堵的 updater 无需签名。
+    #[test]
+    fn sign_targets_exclude_main_execs_and_blocked_updaters() {
+        let temp = TempDir::new("sign-exclude");
+        let app = temp.path().join("Lark.app");
+        // 外层主可执行（Electron 约定：Contents/MacOS/<bundle 名>）
+        write_file(&app.join("Contents/MacOS/Lark"), &macho_magic_bytes());
+        // helper app 主可执行（约定命名）
+        write_file(
+            &app.join("Contents/Frameworks/Helper.app/Contents/MacOS/Helper"),
+            &macho_magic_bytes(),
+        );
+        // framework 主可执行（真实版本目录，非 Current 符号链接）
+        write_file(
+            &app.join("Contents/Frameworks/F.framework/Versions/A/F"),
+            &macho_magic_bytes(),
+        );
+        // framework 内松散 dylib：必须在清单中
+        write_file(
+            &app.join("Contents/Frameworks/F.framework/Versions/A/Libraries/libbackend.dylib"),
+            &macho_magic_bytes(),
+        );
+        // 已封堵的 updater：必须排除
+        write_file(
+            &app.join("Contents/Frameworks/darwin_updater"),
+            &macho_magic_bytes(),
+        );
+
+        let targets =
+            collect_sign_targets(&app, &["Contents/Frameworks/darwin_updater".to_string()])
+                .expect("收集签名对象应成功");
+        let names: Vec<String> = targets
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(!names.contains(&"Lark".to_string()), "外层主可执行应被排除");
+        assert!(
+            !names.contains(&"Helper".to_string()),
+            "helper 主可执行应被排除"
+        );
+        assert!(
+            !names.contains(&"F".to_string()),
+            "framework 主可执行应被排除"
+        );
+        assert!(
+            !names.contains(&"darwin_updater".to_string()),
+            "已封堵 updater 应被排除"
+        );
+        assert!(
+            names.contains(&"libbackend.dylib".to_string()),
+            "framework 内松散 dylib 必须在清单中"
+        );
+    }
+
+    /// 保守回退：主可执行命名不符合约定（捷径未命中）→ 不排除该 bundle
+    /// 的任何 Mach-O，宁可多签一次也不漏签（漏签 = 运行时崩溃）。
+    #[test]
+    fn sign_targets_conservative_when_exec_convention_misses() {
+        let temp = TempDir::new("sign-conservative");
+        let app = temp.path().join("Lark.app");
+        // 主可执行叫 Feishu 而非 bundle 名 Lark → 捷径推导路径不存在
+        write_file(&app.join("Contents/MacOS/Feishu"), &macho_magic_bytes());
+
+        let targets = collect_sign_targets(&app, &[]).expect("收集签名对象应成功");
+        let names: Vec<String> = targets
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names.contains(&"Feishu".to_string()),
+            "捷径未命中时主可执行应保守进入松散清单"
+        );
+    }
+
     /// 走查注入：VXMO_WALKTHROUGH_FAIL_SIGN 存在时 sign_layered 直接报错，
     /// 与 macos.rs sign_app 的注入点同语义（供走查覆盖 ElectronPatch 签名失败路径）
     #[test]
@@ -390,7 +596,7 @@ mod tests {
         let _env = ENV_LOCK.lock().unwrap();
         std::env::set_var("VXMO_WALKTHROUGH_FAIL_SIGN", "1");
         let temp = TempDir::new("walkthrough-fail-sign");
-        let result = sign_layered(temp.path());
+        let result = sign_layered(temp.path(), &[]);
         std::env::remove_var("VXMO_WALKTHROUGH_FAIL_SIGN");
         assert_eq!(result.unwrap_err(), "模拟签名失败（走查注入）");
     }
