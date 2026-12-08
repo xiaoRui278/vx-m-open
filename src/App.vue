@@ -180,6 +180,11 @@ const platformFoot = computed(
         <li>{{ t("consentNature") }}</li>
         <li>{{ t("consentUsage") }}</li>
       </ul>
+      <!-- 飞书试点风险：并入首次使用确认弹窗，按 profile 分节展示（微信文案与流程不变） -->
+      <p class="dialog-group-label">{{ t("consentGroupLark") }}</p>
+      <ul class="dialog-list">
+        <li>{{ t("consentRiskLark") }}</li>
+      </ul>
       <button class="dialog-link" type="button" @click="openDisclaimer">{{ t("consentMore") }}</button>
       <div class="dialog-actions">
         <button class="btn primary" @click="acceptConsent">{{ t("consentAccept") }}</button>
