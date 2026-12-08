@@ -14,9 +14,12 @@ use std::process::Command;
 
 use super::PlatformResult;
 
-/// Mach-O 魔数集合：64 位 MH_MAGIC_64 / 32 位 MH_MAGIC / fat 双形态。
-/// Mach-O 头部魔数按目标端序落盘，故 LE/BE 各解释一次匹配即可覆盖全部形态。
-const MACHO_MAGICS: [u32; 4] = [0xfeedfacf, 0xfeedface, 0xcafebabe, 0xbebafeca];
+/// Mach-O 魔数集合：按落盘字节形态覆盖 feedfacf / feedface / cafebabe /
+/// cafebabf 四种真实形态（MH_MAGIC_64 / MH_MAGIC / fat-32 / fat-64）。
+/// 头部魔数按目标端序落盘，LE/BE 各解释一次匹配即可；0xbebafeca 与
+/// 0xcafebabe 的 LE 解释完全重复，不再单列。Java .class 碰撞 cafebabe
+/// 属无害误判——字节替换仍需精确命中 from 模式才发生。
+const MACHO_MAGICS: [u32; 4] = [0xfeedfacf, 0xfeedface, 0xcafebabe, 0xcafebabf];
 
 /// 文件前 4 字节是否命中 Mach-O 魔数（小文件只读 4 字节，不整读）
 fn is_macho(path: &Path) -> std::io::Result<bool> {
@@ -79,7 +82,7 @@ fn patch_bytes(path: &Path, from: &[u8], to: &[u8]) -> std::io::Result<usize> {
 
 /// 对副本执行数据目录名补丁，返回（被修改的文件数, 命中总数）
 pub fn patch_data_dir(app: &Path, from: &str, to: &str) -> PlatformResult<(usize, usize)> {
-    // validate 已保证等长，这里运行时再校验一次（双保险，防远程清单绕过）
+    // validate 在 registry 加载期统一保证等长，这里只是防御性兜底
     assert_eq!(from.len(), to.len(), "数据目录补丁必须等长");
     let contents = app.join("Contents");
     if !contents.is_dir() {
@@ -236,6 +239,26 @@ mod tests {
     /// 64 位 Mach-O 魔数的落盘字节（小端）
     fn macho_magic_bytes() -> [u8; 4] {
         0xfeedfacf_u32.to_le_bytes()
+    }
+
+    #[test]
+    fn is_macho_accepts_fat32_be_bytes() {
+        // fat-32 落盘原始字节 CA FE BA BE（大端），经 from_be_bytes 命中 0xcafebabe
+        let temp = TempDir::new("macho-fat32");
+        let bin = temp.path().join("bin");
+        write_file(&bin, &[0xCA, 0xFE, 0xBA, 0xBE, 0x00, 0x01]);
+        assert!(is_macho(&bin).unwrap());
+    }
+
+    #[test]
+    fn is_macho_rejects_short_and_empty_files() {
+        let temp = TempDir::new("macho-short");
+        let two = temp.path().join("two");
+        write_file(&two, &[0xCE, 0xFA]);
+        let empty = temp.path().join("empty");
+        write_file(&empty, b"");
+        assert!(!is_macho(&two).unwrap());
+        assert!(!is_macho(&empty).unwrap());
     }
 
     #[test]

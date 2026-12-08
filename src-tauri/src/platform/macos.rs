@@ -858,12 +858,25 @@ fn generate_one(
     copy_app(src, dest, &mi.copy)?;
     on_step(1);
     if mi.strategy == crate::profiles::strategy::MultiInstanceStrategy::ElectronPatch {
-        let patch = mi
-            .data_dir_patch
-            .as_ref()
-            .expect("validate 已保证 ElectronPatch 必带 dataDirPatch");
-        macos_patch::patch_data_dir(dest, &patch.from, &patch.to)?;
-        macos_patch::block_updaters(dest, &mi.updater_paths)?;
+        let patch = mi.data_dir_patch.as_ref().ok_or_else(|| {
+            "ElectronPatch 配置缺少 dataDirPatch（validate 未生效？）".to_string()
+        })?;
+        let (files, hits) = macos_patch::patch_data_dir(dest, &patch.from, &patch.to)?;
+        if hits == 0 {
+            // 静默漏补丁防护：0 命中大概率是主程序换了目录名硬编码，副本将与主程序共用数据目录
+            eprintln!(
+                "数据目录补丁 0 命中：{}（from={}）",
+                dest.display(),
+                patch.from
+            );
+        } else {
+            eprintln!(
+                "数据目录补丁完成：{}（修改 {files} 个文件，命中 {hits} 处）",
+                dest.display()
+            );
+        }
+        let blocked = macos_patch::block_updaters(dest, &mi.updater_paths)?;
+        eprintln!("更新器封堵完成：{}（{blocked} 个）", dest.display());
         on_step(2);
         rewrite_plist(dest, Some(name), Some(bundle_id), mi)?;
         // 所有权标记必须在签名之前写入，随重签名封印进副本
