@@ -241,8 +241,6 @@ src/                        # 前端（Vue 3 + TypeScript）
   <sub>微信扫一扫 · 支付宝扫一扫 &nbsp;|&nbsp; Enjoying vx-m-open? Buy the author a coffee ☕</sub>
 </p>
 
-也可以通过 **[爱发电](https://afdian.com/a/vxm-open)** 按月或自选金额支持项目的持续维护 ☕
-
 ## 🏪 作者的其他项目
 
 - **[汤悦云管家 (JoySpring)](https://www.cting.vip)** — 足疗/洗浴行业垂直 SaaS 门店管理系统：会员、收银、排钟、营销、多门店，支持在线体验。
