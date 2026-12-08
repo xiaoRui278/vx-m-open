@@ -25,12 +25,12 @@ const profileName = computed(() => {
   return locale.value === "en" ? p.profileNameEn : p.profileNameZh;
 });
 
-/** 拉取 sample 分组数据；失败静默降级为不显示分组（release 白名单拒绝场景在 dev 不会发生） */
+/** 拉取 sample 分组数据；失败静默保留上次数据（与主 store 失败不清空语义一致），首次失败则整组不显示 */
 async function refresh() {
   try {
     info.value = await api.listLaunchTargets("sample");
   } catch {
-    info.value = null;
+    /* dev-only 组件：失败静默保旧值，不置 null（避免轮询期瞬断导致整组消失-重现闪烁） */
   }
 }
 
