@@ -199,7 +199,7 @@ const messages = {
     consentAccept: "我已知悉，同意并继续",
     consentGroupLark: "飞书多开（试点）",
     consentRiskLark:
-      "飞书多开为非官方第三方方案：飞书平台行为守则禁止未经授权的第三方工具，请自行评估合规与账号风险。本工具不修改飞书本体、不做自动化；重签后的副本需重新扫码登录。",
+      "飞书多开为非官方第三方方案：飞书平台规则禁止未经授权的第三方工具，请自行评估合规与账号风险。本工具不改动已安装的飞书原程序；创建的副本会修改数据目录名、封堵更新器并重新签名，副本需重新扫码登录。",
   },
   en: {
     navInstances: "Instances",
@@ -365,7 +365,7 @@ const messages = {
     consentAccept: "I acknowledge and agree",
     consentGroupLark: "Feishu multi-instance (pilot)",
     consentRiskLark:
-      "Feishu multi-instance is an unofficial third-party solution: the Feishu platform code of conduct prohibits unauthorized third-party tools. Evaluate compliance and account risks yourself. This tool does not modify Feishu or automate it; re-signed copies require re-login.",
+      "Feishu multi-instance is an unofficial third-party solution: the Feishu platform rules prohibit unauthorized third-party tools. Evaluate compliance and account risks yourself. This tool does not touch the installed Feishu app itself; created copies are patched (data-directory name, updater disabled) and re-signed, and require re-login.",
   },
 } as const;
 

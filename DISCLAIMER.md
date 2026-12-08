@@ -16,10 +16,18 @@
 
 本软件的作用是帮助用户在同一台电脑上运行多个应用实例，以便分别登录不同账号。具体而言：
 
-- **macOS**：克隆应用并修改副本的 Bundle ID 与签名，使副本落入独立容器
+- **macOS（微信）**：克隆应用生成副本，仅修改副本的 Bundle ID 与签名，使副本落入独立容器
+- **macOS（飞书，试点）**：克隆应用生成副本，除修改副本的 Bundle ID 与签名外，还会对副本内的文件打补丁（Mach-O 数据目录名等长改写）并封堵副本内的更新器
 - **Windows**：在应用启动阶段关闭其单实例互斥体，使应用允许多个进程共存
 
-本软件**不修改目标应用本体的任何文件**，也**不读取、存储、上传或备份**任何聊天记录、账号凭据或其他用户数据。
+本软件**不改动已安装的目标应用原程序**；上述对 Bundle ID、签名及副本内文件的改动**仅发生在本软件创建的副本上**。本软件也**不读取、存储、上传或备份**任何聊天记录、账号凭据或其他用户数据。
+
+### 飞书多开（试点）补充披露
+
+- 飞书多开为**非官方第三方方案**：飞书平台规则禁止未经授权的第三方工具，请自行评估合规与账号风险
+- 试点功能，**仅支持 macOS**；创建的副本会修改数据目录名、封堵更新器并重新签名
+- **副本需重新扫码登录**；飞书大版本更新后需复查兼容性
+- 使用飞书多开功能的**风险由你本人承担**
 
 ## 3. 使用风险自负
 
@@ -65,7 +73,9 @@ This software is an **independent open-source tool** and is **not affiliated wit
 
 Use of this software is **entirely at your own risk**. **WeChat's official notice (2026-12-03) explicitly lists multi-instance account use ("账号多开") as a prohibited platform behavior**, with targeted enforcement and tiered account penalties. Using this software may trigger WeChat's risk-control systems. It is provided **"AS IS" without warranty of any kind**. The developer makes **no guarantee** that multi-instance functionality will continue to work after target-app updates, and **does not guarantee** that your account will not be restricted or banned by the target application's risk-control systems.
 
-This software does **not** modify the target application's own files, and does **not** read, store, or upload any chat records, credentials, or user data.
+**Feishu multi-instance is a pilot, macOS-only feature and an unofficial third-party solution**: the Feishu platform rules prohibit unauthorized third-party tools. Created copies are patched (data-directory name, updater disabled) and re-signed, and require re-login. Use of this feature is **entirely at your own risk**.
+
+This software does **not** touch the installed target apps themselves; changes to the Bundle ID, signature, and in-copy files apply **only to copies created by this tool**. It does **not** read, store, or upload any chat records, credentials, or user data.
 
 The developer shall **not be held liable** for any direct or indirect damages, including but not limited to data loss, account suspension, or loss of profits, arising from the use of this software.
 
