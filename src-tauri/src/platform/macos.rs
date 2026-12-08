@@ -16,6 +16,7 @@ use std::sync::{Mutex, MutexGuard};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, Signal, System, UpdateKind};
 
 use super::engine::EnginePlatform;
+use super::macos_patch;
 use super::{LaunchTarget, PlatformResult, WeChatInfo};
 use crate::profiles::schema::{
     CopyConfig, CopyStrategy, MacMultiInstance, MacOsDetect, MacOsPlatform, SignStrategy,
@@ -799,6 +800,7 @@ fn sign_app(app: &Path, sign: SignStrategy) -> PlatformResult<()> {
 /// 创建副本：复制 → 改 Info.plist → 重签名。
 /// on_step 在每个大步骤完成时回调（1=复制 2=改 Bundle ID 3=重签名），
 /// 供上层 emit 进度事件给前端逐步点亮。
+/// ElectronPatch 策略为 4 步：1=复制 2=补丁/封堵 3=改 Bundle ID 4=重签名。
 pub fn generate_with_progress(
     name: &str,
     on_step: &dyn Fn(u32),
@@ -855,12 +857,29 @@ fn generate_one(
 ) -> PlatformResult<()> {
     copy_app(src, dest, &mi.copy)?;
     on_step(1);
-    rewrite_plist(dest, Some(name), Some(bundle_id), mi)?;
-    // 所有权标记必须在签名之前写入，随重签名封印进副本
-    write_owner_marker(dest, bundle_id)?;
-    on_step(2);
-    sign_app(dest, mi.sign)?;
-    on_step(3);
+    if mi.strategy == crate::profiles::strategy::MultiInstanceStrategy::ElectronPatch {
+        let patch = mi
+            .data_dir_patch
+            .as_ref()
+            .expect("validate 已保证 ElectronPatch 必带 dataDirPatch");
+        macos_patch::patch_data_dir(dest, &patch.from, &patch.to)?;
+        macos_patch::block_updaters(dest, &mi.updater_paths)?;
+        on_step(2);
+        rewrite_plist(dest, Some(name), Some(bundle_id), mi)?;
+        // 所有权标记必须在签名之前写入，随重签名封印进副本
+        write_owner_marker(dest, bundle_id)?;
+        on_step(3);
+        macos_patch::sign_layered(dest)?;
+        on_step(4);
+    } else {
+        // 微信路径原样（--deep），零改动
+        rewrite_plist(dest, Some(name), Some(bundle_id), mi)?;
+        // 所有权标记必须在签名之前写入，随重签名封印进副本
+        write_owner_marker(dest, bundle_id)?;
+        on_step(2);
+        sign_app(dest, mi.sign)?;
+        on_step(3);
+    }
     Ok(())
 }
 

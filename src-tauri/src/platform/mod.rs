@@ -47,6 +47,10 @@ pub struct SlotSnapshot {
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+/// ElectronPatch 策略的 macOS 专属实现（Mach-O 补丁 / 封堵更新器 / 逐层重签）
+#[cfg(target_os = "macos")]
+pub mod macos_patch;
+
 #[cfg(target_os = "windows")]
 pub mod windows;
 
