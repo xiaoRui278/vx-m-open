@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "lark",
+  "name": { "zh": "飞书", "en": "Feishu" },
+  "capabilities": { "canCreate": true, "canDelete": true, "canRebuild": true, "canGroup": false },
+  "macos": {
+    "detect": {
+      "strategy": "bundleScan",
+      "appNames": ["Lark.app"],
+      "bundleIdPrefix": "com.electron.lark",
+      "searchDirs": ["/Applications", "~/Applications"],
+      "executableSuffix": "/Contents/MacOS/Feishu",
+      "versionStrategy": "plistKey",
+      "versionKey": "CFBundleShortVersionString"
+    },
+    "multiInstance": {
+      "strategy": "electronPatch",
+      "copy": { "strategy": "apfsClone", "fallback": "recursiveCopy" },
+      "dataDirPatch": { "from": "LarkShell", "to": "LarkShe1l" },
+      "updaterPaths": ["Contents/Frameworks/darwin_updater"],
+      "bundleIdPattern": "com.electron.lark{n}",
+      "bundleIdStartAt": 2,
+      "displayNameKeys": ["CFBundleName", "CFBundleDisplayName"],
+      "sign": "adhoc"
+    },
+    "launch": "openApp",
+    "activate": "openApp",
+    "terminate": { "strategy": "sigtermThenKill", "graceMs": 2000, "pollIntervalMs": 150, "maxPolls": 13 },
+    "delete": "moveToTrash",
+    "rebuild": "cloneReplace"
+  }
+}

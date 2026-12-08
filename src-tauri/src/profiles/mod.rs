@@ -17,7 +17,7 @@ pub(crate) use validation::validate;
 use schema::{LocalizedText, MacOsPlatform, WindowsPlatform};
 
 /// 一个可多开应用的完整参数声明
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AppProfile {
     /// Schema 版本（当前恒 1，v2.0 开放外部 profile 时启用不兼容校验）

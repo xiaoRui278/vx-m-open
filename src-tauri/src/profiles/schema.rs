@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::profiles::strategy::*;
 
 /// 展示名（i18n 后置到前端，这里只带语言键值）
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LocalizedText {
     pub zh: String,
@@ -20,7 +20,7 @@ pub struct LocalizedText {
 
 // ---------- macOS（clone 模型） ----------
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MacOsDetect {
     pub strategy: DetectStrategy,
@@ -37,7 +37,7 @@ pub struct MacOsDetect {
     pub version_key: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CopyConfig {
     pub strategy: CopyStrategy,
@@ -55,7 +55,7 @@ pub struct DataDirPatch {
     pub to: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MacMultiInstance {
     pub strategy: MultiInstanceStrategy,
@@ -75,7 +75,7 @@ pub struct MacMultiInstance {
     pub updater_paths: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MacOsPlatform {
     pub detect: MacOsDetect,
@@ -89,7 +89,7 @@ pub struct MacOsPlatform {
 
 // ---------- Windows（mutex 模型） ----------
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WindowsDetect {
     pub strategy: DetectStrategy,
@@ -104,7 +104,7 @@ pub struct WindowsDetect {
     pub version_strategy: VersionStrategy,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WindowsMultiInstance {
     pub strategy: MultiInstanceStrategy,
@@ -112,7 +112,7 @@ pub struct WindowsMultiInstance {
     pub mutex_marks: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WindowsPlatform {
     pub detect: WindowsDetect,
@@ -144,7 +144,7 @@ pub struct Capabilities {
 }
 
 /// 终止参数：策略 + 优雅退出宽限 + 宽限轮询节奏
-#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TerminateConfig {
     pub strategy: TerminateStrategy,

@@ -22,6 +22,14 @@ use super::AppProfile;
 /// 内置微信 profile（编译期打进二进制，运行时解析校验）
 const WECHAT_JSON: &str = include_str!("../../profiles/builtin/wechat.json");
 
+/// 内置飞书 profile（正式支持的第二个应用，仅声明 macOS 平台）。
+/// 溯源（本机取证 /Applications/Lark.app v131.0.6778.268 + feishu-clone 先例）：
+/// - Bundle ID com.electron.lark，可执行名 Feishu，Developer ID XY6NLV7YTS + hardened runtime，无 App Sandbox
+/// - 单实例锁 = Chromium ProcessSingleton，锚定硬编码数据目录名 LarkShell（13 个 Mach-O 文件 15 处），
+///   不随 Bundle ID / --user-data-dir / HOME 迁移（本机三项实测均失败）
+/// - ElectronPatch 管线：复制 → LarkShell 等长补丁 → 封堵 darwin_updater → 改 Bundle ID → 逐层 ad-hoc 重签
+const LARK_JSON: &str = include_str!("../../profiles/builtin/lark.json");
+
 /// 测试 Profile（仅 test/debug 构建注入；release 构建不存在，见 `EXTRA_SOURCES`）
 #[cfg(any(test, debug_assertions))]
 const SAMPLE_JSON: &str = include_str!("../../profiles/test/sample.json");
@@ -83,7 +91,7 @@ static REGISTRY: LazyLock<HashMap<String, AppProfile>> = LazyLock::new(|| {
 });
 
 fn builtin_sources() -> Vec<(&'static str, &'static str)> {
-    Vec::from([("wechat", WECHAT_JSON)])
+    Vec::from([("wechat", WECHAT_JSON), ("lark", LARK_JSON)])
         .into_iter()
         .chain(EXTRA_SOURCES.iter().copied())
         .collect()
@@ -153,6 +161,36 @@ mod tests {
     fn sample_validate_passes() {
         let p = get("sample").unwrap();
         super::super::validate(p).unwrap();
+    }
+
+    #[test]
+    fn lark_profile_in_all_builds() {
+        let p = get("lark").expect("lark 在册");
+        assert_eq!(p.id, "lark");
+        assert!(p.windows.is_none(), "lark 仅声明 macOS");
+        assert!(p.macos.is_some());
+    }
+
+    #[test]
+    fn lark_patch_params_match_source_of_truth() {
+        let p = get("lark").unwrap();
+        let mi = &p.macos.as_ref().unwrap().multi_instance;
+        let patch = mi.data_dir_patch.as_ref().unwrap();
+        assert_eq!(patch.from, "LarkShell");
+        assert_eq!(patch.to.len(), patch.from.len());
+        assert!(mi
+            .updater_paths
+            .iter()
+            .any(|s| s.contains("darwin_updater")));
+    }
+
+    #[test]
+    fn lark_json_serde_roundtrip_stable() {
+        // default + skip_serializing_if 组合的往返一致性（Task 1 审查移交）
+        let p = get("lark").unwrap();
+        let s = serde_json::to_string(p).unwrap();
+        let back: super::super::AppProfile = serde_json::from_str(&s).unwrap();
+        assert_eq!(*p, back);
     }
 
     // ---- Task 3 审查移交的两个测试缺口 ----
