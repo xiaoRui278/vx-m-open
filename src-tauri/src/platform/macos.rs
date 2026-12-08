@@ -467,6 +467,10 @@ fn codesign_adhoc(app: &Path) -> PlatformResult<()> {
 // ---------- 副本所有权标记 / 事务 journal ----------
 
 const OWNER_MARKER_PATH: &str = "Contents/vxmo-owner.json";
+/// ElectronPatch 副本的 marker 写入 Resources：`--deep` 会把 Contents 根下的
+/// 散文件当子组件签掉，但外层非 deep 重签（sign_layered）发现未签名子组件
+/// 会整体失败；Resources 内文件作为资源被 seal，无需子组件签名。
+const OWNER_MARKER_PATH_ELECTRON: &str = "Contents/Resources/vxmo-owner.json";
 const OWNER_MARKER_ID: &str = "vx-m-open";
 const JOURNAL_VERSION: u32 = 1;
 
@@ -479,21 +483,35 @@ fn lock_ops() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn marker_path(app: &Path) -> PathBuf {
-    app.join(OWNER_MARKER_PATH)
+/// 读取 marker 文本：先试旧路径（微信 clone 副本），再试 Resources 路径
+/// （ElectronPatch 副本），保证新旧副本的所有权校验都能识别
+fn read_owner_marker_text(app: &Path) -> Option<String> {
+    for rel in [OWNER_MARKER_PATH, OWNER_MARKER_PATH_ELECTRON] {
+        if let Ok(text) = std::fs::read_to_string(app.join(rel)) {
+            return Some(text);
+        }
+    }
+    None
 }
 
-/// 所有权标记在签名前写入，随重签名封装进副本；无标记的目录一律不自动删除
-fn write_owner_marker(app: &Path, bundle_id: &str) -> PlatformResult<()> {
+/// 所有权标记在签名前写入，随重签名封装进副本；无标记的目录一律不自动删除。
+/// `electron`：ElectronPatch 副本写 Resources 路径（外层非 deep 重签要求
+/// Contents 根无未签名子组件），微信 clone 副本保持原路径零改动。
+fn write_owner_marker(app: &Path, bundle_id: &str, electron: bool) -> PlatformResult<()> {
     let marker = serde_json::json!({
         "createdBy": OWNER_MARKER_ID,
         "bundleId": bundle_id,
     });
-    write_json_synced(&marker_path(app), &marker)
+    let rel = if electron {
+        OWNER_MARKER_PATH_ELECTRON
+    } else {
+        OWNER_MARKER_PATH
+    };
+    write_json_synced(&app.join(rel), &marker)
 }
 
 fn has_owner_marker(app: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(marker_path(app)) else {
+    let Some(text) = read_owner_marker_text(app) else {
         return false;
     };
     serde_json::from_str::<serde_json::Value>(&text)
@@ -881,15 +899,16 @@ fn generate_one(
         on_step(2);
         rewrite_plist(dest, Some(name), Some(bundle_id), mi)?;
         // 所有权标记必须在签名之前写入，随重签名封印进副本
-        write_owner_marker(dest, bundle_id)?;
+        // ElectronPatch：marker 写 Resources（外层非 deep 重签要求 Contents 根无未签名子组件）
+        write_owner_marker(dest, bundle_id, true)?;
         on_step(3);
         macos_patch::sign_layered(dest)?;
         on_step(4);
     } else {
         // 微信路径原样（--deep），零改动
         rewrite_plist(dest, Some(name), Some(bundle_id), mi)?;
-        // 所有权标记必须在签名之前写入，随重签名封印进副本
-        write_owner_marker(dest, bundle_id)?;
+        // 所有权标记必须在签名之前写入，随重签名封印进副本（微信路径零改动）
+        write_owner_marker(dest, bundle_id, false)?;
         on_step(2);
         sign_app(dest, mi.sign)?;
         on_step(3);
@@ -1511,13 +1530,39 @@ pub(crate) mod tests {
     fn cleanup_owned_dir_requires_marker() {
         let temp = TempDir::new("owner-marker");
         let marked = write_app(&temp.0, "Marked.app", "com.tencent.xinWeChat2");
-        write_owner_marker(&marked, "com.tencent.xinWeChat2").unwrap();
+        write_owner_marker(&marked, "com.tencent.xinWeChat2", false).unwrap();
         assert!(cleanup_owned_dir(&marked));
         assert!(!marked.exists());
 
         let unmarked = write_app(&temp.0, "Unmarked.app", "com.tencent.xinWeChat3");
         assert!(!cleanup_owned_dir(&unmarked));
         assert!(unmarked.exists(), "无标记目录必须保留");
+    }
+
+    /// marker 双路径：ElectronPatch 写 Resources，读取新旧路径都能识别
+    #[test]
+    fn owner_marker_dual_path_fallback() {
+        let temp = TempDir::new("owner-marker-dual");
+
+        // ElectronPatch 写入落在 Resources，且 Contents 根不再留散文件
+        let electron = write_app(&temp.0, "Electron.app", "com.example.electron");
+        write_owner_marker(&electron, "com.example.electron", true).unwrap();
+        assert!(electron.join(OWNER_MARKER_PATH_ELECTRON).exists());
+        assert!(!electron.join(OWNER_MARKER_PATH).exists());
+        assert!(
+            has_owner_marker(&electron),
+            "仅 Resources 路径的副本应被识别"
+        );
+
+        // 微信路径写旧路径，行为不变
+        let wechat = write_app(&temp.0, "WeChat.app", "com.tencent.xinWeChat2");
+        write_owner_marker(&wechat, "com.tencent.xinWeChat2", false).unwrap();
+        assert!(wechat.join(OWNER_MARKER_PATH).exists());
+        assert!(has_owner_marker(&wechat), "旧路径副本应被识别");
+
+        // 两路径均无 marker → 不识别
+        let unmarked = write_app(&temp.0, "Unmarked.app", "com.tencent.xinWeChat3");
+        assert!(!has_owner_marker(&unmarked));
     }
 
     /// 改名预检：目标已存在时 plist 不被修改，也不留下 journal
@@ -1542,7 +1587,7 @@ pub(crate) mod tests {
     fn recovery_restores_old_copy_after_interrupted_swap() {
         let temp = TempDir::new("recover-rebuild");
         let app = write_app(&temp.0, "Work.app", "com.tencent.xinWeChat2");
-        write_owner_marker(&app, "com.tencent.xinWeChat2").unwrap();
+        write_owner_marker(&app, "com.tencent.xinWeChat2", false).unwrap();
         let old = temp.0.join("Work.app.vxmo-old");
         std::fs::rename(&app, &old).unwrap();
 
