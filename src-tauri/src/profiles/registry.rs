@@ -28,6 +28,7 @@ const WECHAT_JSON: &str = include_str!("../../profiles/builtin/wechat.json");
 /// - 单实例锁 = Chromium ProcessSingleton，锚定硬编码数据目录名 LarkShell（13 个 Mach-O 文件 15 处），
 ///   不随 Bundle ID / --user-data-dir / HOME 迁移（本机三项实测均失败）
 /// - ElectronPatch 管线：复制 → LarkShell 等长补丁 → 封堵 darwin_updater → 改 Bundle ID → 逐层 ad-hoc 重签
+/// - 补丁目标名 LarkShe1l（数字 1，非笔误）
 const LARK_JSON: &str = include_str!("../../profiles/builtin/lark.json");
 
 /// 测试 Profile（仅 test/debug 构建注入；release 构建不存在，见 `EXTRA_SOURCES`）
@@ -178,6 +179,9 @@ mod tests {
         let patch = mi.data_dir_patch.as_ref().unwrap();
         assert_eq!(patch.from, "LarkShell");
         assert_eq!(patch.to.len(), patch.from.len());
+        // 数字 1 是刻意选择（feishu-clone 先例），勿「修正」为可读写法——
+        // 改值 = 改已建副本的数据目录名，会造成 rebuild 找不到旧目录
+        assert_eq!(patch.to, "LarkShe1l");
         assert!(mi
             .updater_paths
             .iter()
