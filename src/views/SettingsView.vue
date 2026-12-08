@@ -61,6 +61,10 @@ function openSite() {
   void openUrl(SITE_URL);
 }
 
+function openAfdian() {
+  void openUrl("https://afdian.com/a/vxm-open");
+}
+
 const versionText = computed(() => {
   const suffix = isWindows ? t("versionSuffixWin") : t("versionSuffixMac");
   return `v${store.appVersion || "1.0.0"}${suffix}`;
@@ -176,6 +180,9 @@ const versionText = computed(() => {
           <img class="donate-qr" :src="alipayQrImg" :alt="t('donateAlipay')" draggable="false" />
           <figcaption>{{ t("donateAlipay") }}</figcaption>
         </figure>
+      </div>
+      <div class="donate-afdian">
+        <button class="link-btn" @click="openAfdian">{{ t("donateAfdian") }}</button>
       </div>
     </div>
   </div>

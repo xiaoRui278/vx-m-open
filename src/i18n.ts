@@ -158,6 +158,7 @@ const messages = {
     donateSub: "如果这个工具帮到了你，欢迎请作者喝杯咖啡～",
     donateWechat: "微信支付",
     donateAlipay: "支付宝",
+    donateAfdian: "爱发电 · 按月或自选金额支持",
 
     // 更新横幅
     updateBanner: "VXMOpen v{version} 已发布，发现新版本可用",
@@ -322,6 +323,7 @@ const messages = {
     donateSub: "If this tool has helped you, consider buying the author a coffee~",
     donateWechat: "WeChat Pay",
     donateAlipay: "Alipay",
+    donateAfdian: "Afdian · sponsor monthly or any amount",
 
     updateBanner: "VXMOpen v{version} is available",
     updateInstallNow: "Install Now",

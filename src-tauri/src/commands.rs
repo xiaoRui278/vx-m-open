@@ -205,8 +205,8 @@ pub async fn rebuild_all(app: AppHandle, profile_id: String) -> Result<u32, Stri
     .await
 }
 
-/// 外部链接白名单（精确匹配主机名）：官网与项目主页
-const ALLOWED_URL_HOSTS: &[&str] = &["github.com", "vxmo.cting.vip"];
+/// 外部链接白名单（精确匹配主机名）：官网、项目主页与赞助页
+const ALLOWED_URL_HOSTS: &[&str] = &["github.com", "vxmo.cting.vip", "afdian.com"];
 
 /// 严格解析并校验外部链接，返回规范化后的 URL 字符串
 fn validate_external_url(raw: &str) -> Result<String, String> {
@@ -293,6 +293,7 @@ mod tests {
     fn accepts_whitelisted_https_urls() {
         assert!(validate_external_url("https://github.com/xiaoRui278/vx-m-open").is_ok());
         assert!(validate_external_url("https://vxmo.cting.vip/").is_ok());
+        assert!(validate_external_url("https://afdian.com/a/vxm-open").is_ok());
     }
 
     #[test]
