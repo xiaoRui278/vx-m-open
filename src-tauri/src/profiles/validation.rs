@@ -52,6 +52,12 @@ pub(crate) fn validate(p: &AppProfile) -> Result<(), String> {
                         "macOS ElectronPatch：dataDirPatch 的 from/to 必须非空且等长".into(),
                     );
                 }
+                if patch.from == patch.to {
+                    return Err(
+                        "macOS ElectronPatch：dataDirPatch 的 to 不得与 from 相同（no-op 补丁）"
+                            .into(),
+                    );
+                }
                 if m.multi_instance.updater_paths.is_empty() {
                     return Err(
                         "macOS ElectronPatch 需要声明 updaterPaths（封堵内置更新器）".into(),
@@ -236,7 +242,8 @@ mod tests {
         if let Some(m) = p.macos.as_mut() {
             m.multi_instance.strategy = strategy::MultiInstanceStrategy::ElectronPatch;
         }
-        assert!(validate(&p).unwrap_err().contains("ElectronPatch"));
+        let err = validate(&p).unwrap_err();
+        assert!(err.contains("ElectronPatch"), "实际错误：{err}");
     }
 
     #[test]
@@ -250,7 +257,23 @@ mod tests {
             });
             m.multi_instance.updater_paths = vec!["Contents/Frameworks/darwin_updater".into()];
         }
-        assert!(validate(&p).unwrap_err().contains("等长"));
+        let err = validate(&p).unwrap_err();
+        assert!(err.contains("等长"), "实际错误：{err}");
+    }
+
+    #[test]
+    fn electron_patch_rejects_no_op_patch() {
+        let mut p = builtin().clone();
+        if let Some(m) = p.macos.as_mut() {
+            m.multi_instance.strategy = strategy::MultiInstanceStrategy::ElectronPatch;
+            m.multi_instance.data_dir_patch = Some(schema::DataDirPatch {
+                from: "LarkShell".into(),
+                to: "LarkShell".into(), // 与 from 相同 = no-op 补丁
+            });
+            m.multi_instance.updater_paths = vec!["Contents/Frameworks/darwin_updater".into()];
+        }
+        let err = validate(&p).unwrap_err();
+        assert!(err.contains("no-op"), "实际错误：{err}");
     }
 
     #[test]
@@ -262,7 +285,19 @@ mod tests {
                 to: "LarkShe1l".into(),
             });
         }
-        assert!(validate(&p).unwrap_err().contains("dataDirPatch"));
+        let err = validate(&p).unwrap_err();
+        assert!(err.contains("dataDirPatch"), "实际错误：{err}");
+    }
+
+    #[test]
+    fn clone_strategy_must_not_declare_updater_paths() {
+        // Clone 分支半分支用例：只声明 updaterPaths（dataDirPatch 为 None）同样拒绝
+        let mut p = builtin().clone();
+        if let Some(m) = p.macos.as_mut() {
+            m.multi_instance.updater_paths = vec!["Contents/Frameworks/darwin_updater".into()];
+        }
+        let err = validate(&p).unwrap_err();
+        assert!(err.contains("dataDirPatch"), "实际错误：{err}");
     }
 
     #[test]
@@ -270,9 +305,9 @@ mod tests {
         let mut p = builtin().clone();
         if let Some(w) = p.windows.as_mut() {
             w.multi_instance.strategy = strategy::MultiInstanceStrategy::ElectronPatch;
-            w.launch = strategy::LaunchStrategy::Direct; // 绕过 launch 组合检查先到策略检查
         }
-        assert!(validate(&p).unwrap_err().contains("ElectronPatch"));
+        let err = validate(&p).unwrap_err();
+        assert!(err.contains("ElectronPatch"), "实际错误：{err}");
     }
 
     #[test]
@@ -286,7 +321,8 @@ mod tests {
             });
             m.multi_instance.updater_paths = vec!["Contents/Frameworks/darwin_updater".into()];
         }
-        assert!(validate(&p).is_ok());
+        let r = validate(&p);
+        assert!(r.is_ok(), "合法 ElectronPatch 组合被拒绝：{:?}", r);
     }
 
     #[test]
