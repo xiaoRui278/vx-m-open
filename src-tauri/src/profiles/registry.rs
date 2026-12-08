@@ -103,6 +103,23 @@ pub fn get(profile_id: &str) -> Option<&'static AppProfile> {
     REGISTRY.get(profile_id)
 }
 
+/// 全部内置 profile id（确定性顺序：wechat 恒首，其余字典序）。
+/// HashMap 遍历序不稳定，UI 列表必须走此函数拿到稳定排序。
+pub fn all_ids() -> Vec<String> {
+    let mut ids: Vec<String> = REGISTRY.keys().cloned().collect();
+    ids.sort_by(|a, b| {
+        let key = |s: &str| {
+            if s == "wechat" {
+                "0".to_string()
+            } else {
+                s.to_string()
+            }
+        };
+        key(a).cmp(&key(b))
+    });
+    ids
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,6 +179,16 @@ mod tests {
     fn sample_validate_passes() {
         let p = get("sample").unwrap();
         super::super::validate(p).unwrap();
+    }
+
+    #[test]
+    fn all_ids_deterministic_wechat_first() {
+        // 顺序契约（UI 数据源 list_profiles 依赖）：wechat 恒首位，其余字典序。
+        // HashMap 遍历序不稳定，此测试防排序被误删/改动。
+        // test 构建下 Registry 含 wechat + lark + sample。
+        let ids = all_ids();
+        assert_eq!(ids.first().map(String::as_str), Some("wechat"));
+        assert_eq!(ids, vec!["wechat", "lark", "sample"]);
     }
 
     #[test]

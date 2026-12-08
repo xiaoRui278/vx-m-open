@@ -13,6 +13,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
             commands::detect_profile,
+            commands::list_profiles,
             commands::check_remote_status,
             commands::list_launch_targets,
             commands::launch_instance,
