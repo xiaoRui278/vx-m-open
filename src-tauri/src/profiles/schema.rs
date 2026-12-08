@@ -45,6 +45,16 @@ pub struct CopyConfig {
     pub fallback: CopyStrategy,
 }
 
+/// Electron 应用数据目录名补丁（等长替换，锁随目录名迁移）
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DataDirPatch {
+    /// 硬编码在 Mach-O 中的原目录名（如 LarkShell）
+    pub from: String,
+    /// 等长替换名（如 LarkShe1l）
+    pub to: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MacMultiInstance {
@@ -57,6 +67,12 @@ pub struct MacMultiInstance {
     /// Info.plist 中写入显示名的 key 列表
     pub display_name_keys: Vec<String>,
     pub sign: SignStrategy,
+    /// 仅 ElectronPatch 策略使用：数据目录名补丁
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_dir_patch: Option<DataDirPatch>,
+    /// 仅 ElectronPatch 策略使用：副本内需封堵的更新器相对路径
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub updater_paths: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

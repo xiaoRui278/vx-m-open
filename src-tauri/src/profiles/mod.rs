@@ -70,18 +70,50 @@ fn validate(p: &AppProfile) -> Result<(), String> {
         return Err("capabilities.canRebuild=true 但所有平台块的 rebuild 均不支持".into());
     }
     if let Some(m) = &p.macos {
-        if m.multi_instance.strategy != strategy::MultiInstanceStrategy::Clone
-            || m.launch != strategy::LaunchStrategy::OpenApp
+        match m.multi_instance.strategy {
+            strategy::MultiInstanceStrategy::Clone => {
+                if m.multi_instance.data_dir_patch.is_some()
+                    || !m.multi_instance.updater_paths.is_empty()
+                {
+                    return Err("macOS Clone 模型不应声明 dataDirPatch/updaterPaths".into());
+                }
+            }
+            strategy::MultiInstanceStrategy::ElectronPatch => {
+                let Some(patch) = &m.multi_instance.data_dir_patch else {
+                    return Err("macOS ElectronPatch 需要声明 dataDirPatch".into());
+                };
+                if patch.from.is_empty() || patch.from.len() != patch.to.len() {
+                    return Err(
+                        "macOS ElectronPatch：dataDirPatch 的 from/to 必须非空且等长".into(),
+                    );
+                }
+                if m.multi_instance.updater_paths.is_empty() {
+                    return Err(
+                        "macOS ElectronPatch 需要声明 updaterPaths（封堵内置更新器）".into(),
+                    );
+                }
+            }
+            strategy::MultiInstanceStrategy::None => {
+                return Err("macOS 不支持 None 多开".into());
+            }
+            strategy::MultiInstanceStrategy::Mutex => {
+                return Err("macOS 不支持 Mutex 多开".into());
+            }
+        }
+        // 走到这里 strategy 必为 Clone 或 ElectronPatch（其余分支已在上方 match 拒绝），
+        // 两者均为副本模型，统一要求 OpenApp 启动/激活（ElectronPatch 启动复用 OpenApp）
+        if m.launch != strategy::LaunchStrategy::OpenApp
             || m.activate != strategy::ActivateStrategy::OpenApp
         {
-            return Err("macOS 当前仅支持 Clone 多开 + OpenApp 启动/激活组合".into());
+            return Err("macOS 仅支持 OpenApp 启动/激活组合".into());
         }
-        // 走到这里 strategy 必为 Clone（上一个 if 已排除其余组合）
+        // Clone 与 ElectronPatch 均以克隆副本方式重建，rebuild/delete 约束一致
         if m.delete == strategy::DeleteStrategy::RemoveDir
             || m.rebuild != strategy::RebuildStrategy::CloneReplace
         {
             return Err(
-                "macOS Clone 模型要求 rebuild=CloneReplace 且 delete 不得为 RemoveDir".into(),
+                "macOS 副本模型（Clone/ElectronPatch）要求 rebuild=CloneReplace 且 delete 不得为 RemoveDir"
+                    .into(),
             );
         }
         let d = &m.detect;
@@ -135,6 +167,9 @@ fn validate(p: &AppProfile) -> Result<(), String> {
             }
             strategy::MultiInstanceStrategy::Clone => {
                 return Err("Windows 不支持 Clone 多开".into());
+            }
+            strategy::MultiInstanceStrategy::ElectronPatch => {
+                return Err("Windows 不支持 ElectronPatch 多开".into());
             }
         }
         if w.activate != strategy::ActivateStrategy::FocusWindowByPid {
@@ -227,6 +262,65 @@ mod tests {
         }
         let err = validate(&p).unwrap_err();
         assert!(err.contains("canDelete"), "实际错误：{err}");
+    }
+
+    #[test]
+    fn electron_patch_requires_data_dir_patch_fields() {
+        let mut p = builtin().clone();
+        if let Some(m) = p.macos.as_mut() {
+            m.multi_instance.strategy = strategy::MultiInstanceStrategy::ElectronPatch;
+        }
+        assert!(validate(&p).unwrap_err().contains("ElectronPatch"));
+    }
+
+    #[test]
+    fn electron_patch_rejects_unequal_length_patch() {
+        let mut p = builtin().clone();
+        if let Some(m) = p.macos.as_mut() {
+            m.multi_instance.strategy = strategy::MultiInstanceStrategy::ElectronPatch;
+            m.multi_instance.data_dir_patch = Some(schema::DataDirPatch {
+                from: "LarkShell".into(),
+                to: "Lark".into(), // 不等长
+            });
+            m.multi_instance.updater_paths = vec!["Contents/Frameworks/darwin_updater".into()];
+        }
+        assert!(validate(&p).unwrap_err().contains("等长"));
+    }
+
+    #[test]
+    fn clone_strategy_must_not_declare_patch_fields() {
+        let mut p = builtin().clone();
+        if let Some(m) = p.macos.as_mut() {
+            m.multi_instance.data_dir_patch = Some(schema::DataDirPatch {
+                from: "LarkShell".into(),
+                to: "LarkShe1l".into(),
+            });
+        }
+        assert!(validate(&p).unwrap_err().contains("dataDirPatch"));
+    }
+
+    #[test]
+    fn electron_patch_rejected_on_windows() {
+        let mut p = builtin().clone();
+        if let Some(w) = p.windows.as_mut() {
+            w.multi_instance.strategy = strategy::MultiInstanceStrategy::ElectronPatch;
+            w.launch = strategy::LaunchStrategy::Direct; // 绕过 launch 组合检查先到策略检查
+        }
+        assert!(validate(&p).unwrap_err().contains("ElectronPatch"));
+    }
+
+    #[test]
+    fn electron_patch_valid_combo_accepted() {
+        let mut p = builtin().clone();
+        if let Some(m) = p.macos.as_mut() {
+            m.multi_instance.strategy = strategy::MultiInstanceStrategy::ElectronPatch;
+            m.multi_instance.data_dir_patch = Some(schema::DataDirPatch {
+                from: "LarkShell".into(),
+                to: "LarkShe1l".into(),
+            });
+            m.multi_instance.updater_paths = vec!["Contents/Frameworks/darwin_updater".into()];
+        }
+        assert!(validate(&p).is_ok());
     }
 
     #[test]

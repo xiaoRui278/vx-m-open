@@ -37,6 +37,9 @@ pub enum MultiInstanceStrategy {
     Mutex,
     /// 应用原生可多开：直接启动，不做任何单实例处理（供 v1.6 后续测试 Profile / JSON 加载使用）
     None,
+    /// Electron 应用补丁模型：复制 + 数据目录名等长补丁 + 封堵内置更新器 + 逐层重签
+    /// （macOS 专属；Windows 声明该值在加载期拒绝）
+    ElectronPatch,
 }
 
 /// 复制策略（仅 macOS clone 模型）
