@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, type Component } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useAppStore } from "../stores/appStore";
 import * as api from "../api";
@@ -14,6 +14,14 @@ const store = useAppStore();
 
 // 平台分支：Windows 走"本体多开"模型（无副本操作），macOS 走副本模型
 const isWindows = sharedIsWindows;
+
+// ================= dev-only：示例应用 Profile 分组（Task 8b） =================
+// release 构建下 import.meta.env.DEV 被 Vite 静态替换为 false：三元分支被编译器剔除，
+// DevSampleGroup 的动态导入 chunk 不进产物——不发 IPC、不渲染；dev 下才有这个分组
+const isDev = import.meta.env.DEV;
+const DevSampleGroup = import.meta.env.DEV
+  ? defineAsyncComponent(() => import("../components/DevSampleGroup.vue"))
+  : (null as unknown as Component);
 
 // ================= 远程兼容清单门控（Spec：2026-11-23-v1.3-remote-manifest-spec.md F1/F3） =================
 // broken/disabled 禁新建；disabled 禁全部常规操作但保留已运行实例的激活/关闭
@@ -601,6 +609,9 @@ const anyDialogOpen = computed(
         </button>
       </div>
     </template>
+
+    <!-- dev-only 示例应用分组（Task 8b）：release 构建下编译剔除，永不渲染 -->
+    <DevSampleGroup v-if="isDev" />
   </div>
 
   <!-- 通用弹框（改名 / 删除确认 / 重建确认 / 全部重建确认）；点空白不关闭，防误触，Esc 可关 -->

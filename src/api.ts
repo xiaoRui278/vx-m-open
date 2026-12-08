@@ -132,12 +132,91 @@ const MOCK_WECHAT_WIN: WeChatInfo = {
   bundleId: null,
 };
 
-async function previewInvoke<T>(cmd: string): Promise<T> {
+// dev-only（Task 8b）：示例应用 profile 夹具，仅 pnpm dev 浏览器预览用。
+// release 构建下 DEV 被 Vite 静态替换为 false，夹具与 sample 分支一并被编译剔除
+const MOCK_SAMPLE: ProfileTargets | null = import.meta.env.DEV
+  ? {
+      profileId: "sample",
+      profileNameZh: "示例应用",
+      profileNameEn: "Sample App",
+      capabilities: { canCreate: true, canDelete: true, canRebuild: true, canGroup: false },
+      targets: isWindows
+        ? [
+            {
+              path: "C:\\Windows\\System32\\notepad.exe",
+              appName: "Notepad.exe",
+              label: "Notepad",
+              version: "10.0.26100",
+              isMain: true,
+              running: true,
+              pid: 7001,
+              startedAt: MOCK_NOW - 800,
+              outdated: false,
+              instanceCount: 1,
+              profileId: "sample",
+              slotId: null,
+              slotNumber: null,
+            },
+            {
+              path: "C:\\Windows\\System32\\notepad.exe",
+              appName: "Notepad.exe",
+              label: "",
+              version: "10.0.26100",
+              isMain: false,
+              running: false,
+              pid: null,
+              startedAt: null,
+              outdated: false,
+              instanceCount: 0,
+              profileId: "sample",
+              slotId: null,
+              slotNumber: null,
+            },
+          ]
+        : [
+            {
+              path: "/System/Applications/TextEdit.app",
+              appName: "TextEdit",
+              label: "TextEdit",
+              version: "4.1",
+              isMain: true,
+              running: true,
+              pid: 7001,
+              startedAt: MOCK_NOW - 800,
+              outdated: false,
+              instanceCount: 1,
+              profileId: "sample",
+              slotId: null,
+              slotNumber: null,
+            },
+            {
+              path: "/Applications/TextEdit 副本 2.app",
+              appName: "TextEdit",
+              label: "TextEdit 副本 2",
+              version: "4.1",
+              isMain: false,
+              running: false,
+              pid: null,
+              startedAt: null,
+              outdated: false,
+              instanceCount: 0,
+              profileId: "sample",
+              slotId: null,
+              slotNumber: null,
+            },
+          ],
+    }
+  : null;
+
+async function previewInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   await new Promise((r) => setTimeout(r, 150));
   switch (cmd) {
     case "detect_profile":
       return (isWindows ? MOCK_WECHAT_WIN : MOCK_WECHAT) as T;
     case "list_launch_targets": {
+      if (import.meta.env.DEV && args?.profileId === "sample" && MOCK_SAMPLE) {
+        return MOCK_SAMPLE as T;
+      }
       const targets = (isWindows ? MOCK_WIN_TARGETS : MOCK_TARGETS_MAC) as LaunchTarget[];
       const mock: ProfileTargets = {
         profileId: "wechat",
@@ -164,7 +243,7 @@ async function previewInvoke<T>(cmd: string): Promise<T> {
 
 const call = inTauri
   ? invoke
-  : (((cmd: string) => previewInvoke(cmd)) as unknown as typeof invoke);
+  : (((cmd: string, args?: Record<string, unknown>) => previewInvoke(cmd, args)) as unknown as typeof invoke);
 
 export const detectProfile = (profileId: string) => call<WeChatInfo>("detect_profile", { profileId });
 
