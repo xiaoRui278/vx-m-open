@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, type Component } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useAppStore } from "../stores/appStore";
 import * as api from "../api";
@@ -15,11 +15,23 @@ const store = useAppStore();
 // 平台分支：Windows 走"本体多开"模型（无副本操作），macOS 走副本模型
 const isWindows = sharedIsWindows;
 
+// ================= dev-only：示例应用 Profile 分组（Task 8b） =================
+// release 构建下 import.meta.env.DEV 被 Vite 静态替换为 false：三元分支被编译器剔除，
+// DevSampleGroup 的动态导入 chunk 不进产物——不发 IPC、不渲染；dev 下才有这个分组
+const isDev = import.meta.env.DEV;
+const DevSampleGroup = import.meta.env.DEV
+  ? defineAsyncComponent(() => import("../components/DevSampleGroup.vue"))
+  : (null as unknown as Component);
+
 // ================= 远程兼容清单门控（Spec：2026-11-23-v1.3-remote-manifest-spec.md F1/F3） =================
 // broken/disabled 禁新建；disabled 禁全部常规操作但保留已运行实例的激活/关闭
 const remoteStatus = computed(() => store.wechatStatus);
 const createBlocked = computed(() => ["broken", "disabled"].includes(remoteStatus.value.status));
 const opsBlocked = computed(() => remoteStatus.value.status === "disabled");
+// 组合门控：门控规则 = Task 2 审查定案（能力开关 && 远程状态门控，平台 template 差异保留在各 v-if 原有前提里）；computed 收口 = Task 8 审查
+const canShowCreate = computed(() => !createBlocked.value && store.caps.canCreate);
+const canShowRebuild = computed(() => !opsBlocked.value && store.caps.canRebuild);
+const canShowDelete = computed(() => !opsBlocked.value && store.caps.canDelete);
 const remoteBannerKind = computed(() => (remoteStatus.value.status === "degraded" ? "warn" : "danger"));
 const remoteBannerText = computed(() => {
   const s = remoteStatus.value;
@@ -261,7 +273,7 @@ async function runCreateProgress(name: string) {
   progressFailed.value = false;
   progressOpen.value = true;
   try {
-    await api.generateCopy(name);
+    await api.generateCopy("wechat", name);
     progressStep.value = 4;
     await store.refreshAll();
     store.showMessage(t("copyCreated", { name }), "info");
@@ -290,7 +302,7 @@ async function runRebuildAll() {
   rebuildAllDone.value = 0;
   try {
     // total 从第一个事件获取（命令内部过滤落后副本）
-    await api.rebuildAll();
+    await api.rebuildAll("wechat");
     await store.refreshAll();
   } catch (e) {
     store.showMessage(String(e), "error");
@@ -393,7 +405,7 @@ const anyDialogOpen = computed(
       <h1 class="page-title">{{ t("instancesTitle") }}</h1>
       <p class="page-sub">{{ isWindows ? t("instancesSubWin") : t("instancesSubMac") }}</p>
     </div>
-    <button v-if="!isWindows && !createBlocked" class="btn primary lg" :disabled="store.busy || anyDialogOpen" @click="openCreate">
+    <button v-if="!isWindows && canShowCreate" class="btn primary lg" :disabled="store.busy || anyDialogOpen" @click="openCreate">
       <span aria-hidden="true" v-html="icons.plus"></span>
       {{ t("createCopy") }}
     </button>
@@ -430,7 +442,7 @@ const anyDialogOpen = computed(
     <div v-if="!isWindows && outdatedCount" class="warn-strip">
       <span aria-hidden="true" v-html="icons.warn"></span>
       <span class="head-fill">{{ t("outdatedWarning", { n: outdatedCount }) }}</span>
-      <button v-if="!opsBlocked" class="btn" :disabled="store.busy || anyDialogOpen" @click="openRebuildAll">
+      <button v-if="canShowRebuild" class="btn" :disabled="store.busy || anyDialogOpen" @click="openRebuildAll">
         {{ t("rebuildAll") }}
       </button>
     </div>
@@ -482,13 +494,13 @@ const anyDialogOpen = computed(
               </button>
             </template>
             <template v-if="!x.isMain">
-              <button v-if="x.outdated && !opsBlocked" class="btn sm" :disabled="store.busy || anyDialogOpen" @click="openConfirm('rebuild', x)">
+              <button v-if="x.outdated && canShowRebuild" class="btn sm" :disabled="store.busy || anyDialogOpen" @click="openConfirm('rebuild', x)">
                 <span aria-hidden="true" v-html="icons.refresh"></span>{{ t("rebuild") }}
               </button>
               <button v-if="!opsBlocked" class="btn sm" :disabled="store.busy || anyDialogOpen" @click="openRename(x)">
                 <span aria-hidden="true" v-html="icons.pencil"></span>{{ t("rename") }}
               </button>
-              <button v-if="!opsBlocked" class="btn danger sm" :disabled="store.busy || anyDialogOpen" @click="openConfirm('delete', x)">
+              <button v-if="canShowDelete" class="btn danger sm" :disabled="store.busy || anyDialogOpen" @click="openConfirm('delete', x)">
                 <span aria-hidden="true" v-html="icons.trash"></span>{{ t("remove") }}
               </button>
             </template>
@@ -504,7 +516,7 @@ const anyDialogOpen = computed(
         <img class="empty-logo" :src="logo" alt="">
         <div class="empty-title">{{ t("emptyTitle") }}</div>
         <p class="empty-sub">{{ t("emptySub") }}</p>
-        <button v-if="!createBlocked" class="btn primary" :disabled="store.busy || anyDialogOpen" @click="openCreate">
+        <button v-if="canShowCreate" class="btn primary" :disabled="store.busy || anyDialogOpen" @click="openCreate">
           {{ t("createCopy") }}
         </button>
       </div>
@@ -528,7 +540,7 @@ const anyDialogOpen = computed(
           </div>
         </div>
         <div class="actions">
-          <button v-if="!createBlocked" class="btn primary lg" :disabled="store.busy || anyDialogOpen" @click="openLaunchNew">
+          <button v-if="canShowCreate" class="btn primary lg" :disabled="store.busy || anyDialogOpen" @click="openLaunchNew">
             <span v-if="store.busy" class="spinner"></span>
             <span v-else aria-hidden="true" v-html="icons.play"></span>
             {{ store.busy ? t("launching") : t("launchNew") }}
@@ -592,11 +604,14 @@ const anyDialogOpen = computed(
         <img class="empty-logo" :src="logo" alt="">
         <div class="empty-title">{{ t("winEmptyTitle") }}</div>
         <p class="empty-sub">{{ t("winEmptySub") }}</p>
-        <button v-if="!createBlocked" class="btn primary" :disabled="store.busy || anyDialogOpen" @click="openLaunchNew">
+        <button v-if="canShowCreate" class="btn primary" :disabled="store.busy || anyDialogOpen" @click="openLaunchNew">
           {{ t("launchNew") }}
         </button>
       </div>
     </template>
+
+    <!-- dev-only 示例应用分组（Task 8b）：release 构建下编译剔除，永不渲染 -->
+    <DevSampleGroup v-if="isDev" />
   </div>
 
   <!-- 通用弹框（改名 / 删除确认 / 重建确认 / 全部重建确认）；点空白不关闭，防误触，Esc 可关 -->

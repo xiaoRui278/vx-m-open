@@ -28,6 +28,23 @@ export interface LaunchTarget {
   slotNumber: number | null;
 }
 
+/** Profile 能力开关（后端 Capabilities 镜像） */
+export interface ProfileCapabilities {
+  canCreate: boolean;
+  canDelete: boolean;
+  canRebuild: boolean;
+  canGroup: boolean;
+}
+
+/** list_launch_targets 返回：单个 Profile 的启动目标列表（附元信息，前端按 capabilities 渲染按钮） */
+export interface ProfileTargets {
+  profileId: string;
+  profileNameZh: string;
+  profileNameEn: string;
+  capabilities: ProfileCapabilities;
+  targets: LaunchTarget[];
+}
+
 /** 远程兼容清单中单个 profile 的状态（v1.3，与 manifest 字段对齐） */
 export type RemoteProfileStatusLevel = "ok" | "degraded" | "broken" | "disabled";
 

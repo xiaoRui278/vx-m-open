@@ -1,7 +1,7 @@
 mod commands;
 mod config;
 mod platform;
-mod profiles;
+pub mod profiles;
 pub mod remote;
 
 #[cfg(test)]
@@ -12,7 +12,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
-            commands::detect_wechat,
+            commands::detect_profile,
             commands::check_remote_status,
             commands::list_launch_targets,
             commands::launch_instance,
@@ -42,8 +42,9 @@ pub fn run() {
             platform::macos::recover_pending_operations();
             // 升级首启：v2 临时备注只保留仍存活的进程，防止幽灵“已关闭”槽位
             // （失败时回退到读取时的自动迁移，只是可能多出历史残留槽位）
-            let live = platform::provider::live_identities();
-            let _ = config::upgrade_legacy_remarks(app.handle(), &live);
+            // 升级迁移是微信口径：v1.6 只有多应用注册前，写死内置微信 profile id
+            let live = platform::provider::live_identities("wechat");
+            let _ = config::upgrade_legacy_remarks(app.handle(), "wechat", &live);
             Ok(())
         })
         .run(tauri::generate_context!())

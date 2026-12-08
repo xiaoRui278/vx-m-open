@@ -38,6 +38,9 @@ const messages = {
     wechatMissingMacHint: "请确认微信已安装到 /Applications 目录",
     wechatMissingWinHint: "请确认微信已安装（默认安装目录或注册表指定路径）",
 
+    // dev-only 示例应用分组（Task 8b）
+    devSampleNote: "仅开发构建可见",
+
     // 实例（macOS）
     copiesLabel: "实例",
     createCopy: "创建副本",
@@ -205,6 +208,9 @@ const messages = {
     wechatMissing: "WeChat not detected",
     wechatMissingMacHint: "Make sure WeChat is installed in /Applications",
     wechatMissingWinHint: "Make sure WeChat is installed (default directory or registry path)",
+
+    // Dev-only sample group (Task 8b)
+    devSampleNote: "Dev build only",
 
     copiesLabel: "Instances",
     createCopy: "Create Copy",
