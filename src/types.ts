@@ -20,7 +20,7 @@ export interface LaunchTarget {
   outdated: boolean;
   /** 运行实例数（Windows 主程序多开时 > 1；macOS 恒为 0 或 1） */
   instanceCount: number;
-  /** 所属应用 profile（微信恒 "wechat"，UI 暂不展示） */
+  /** 所属应用 profile（微信恒 "wechat"；切换器按此归组） */
   profileId: string;
   /** Windows 持久化槽位 id；macOS / 主程序 / 未关联进程为 null */
   slotId: string | null;
@@ -43,6 +43,17 @@ export interface ProfileTargets {
   profileNameEn: string;
   capabilities: ProfileCapabilities;
   targets: LaunchTarget[];
+}
+
+/** list_profiles 返回：内置 Profile 概要（应用切换器数据源，v1.7）。
+ *  ⚠️ 与 ProfileTargets 的 profileNameZh/profileNameEn 命名微差，两接口字段不可混用 */
+export interface ProfileSummary {
+  profileId: string;
+  nameZh: string;
+  nameEn: string;
+  capabilities: ProfileCapabilities;
+  /** 是否声明当前平台；false = 不支持态（UI 显示引导，不发起实例数据请求） */
+  availableOnCurrentPlatform: boolean;
 }
 
 /** 远程兼容清单中单个 profile 的状态（v1.3，与 manifest 字段对齐） */

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { LaunchTarget, ProfileTargets, RemoteStatusSnapshot, WeChatInfo } from "./types";
+import type { LaunchTarget, ProfileSummary, ProfileTargets, RemoteStatusSnapshot, WeChatInfo } from "./types";
 import { isWindows } from "./platform";
 
 /* —— 浏览器预览夹具（pnpm dev 用普通浏览器直接查看 UI；Tauri 内零影响）—— */
@@ -132,96 +132,83 @@ const MOCK_WECHAT_WIN: WeChatInfo = {
   bundleId: null,
 };
 
-// dev-only（Task 8b）：示例应用 profile 夹具，仅 pnpm dev 浏览器预览用。
-// release 构建下 DEV 被 Vite 静态替换为 false，夹具与 sample 分支一并被编译剔除
-const MOCK_SAMPLE: ProfileTargets | null = import.meta.env.DEV
-  ? {
-      profileId: "sample",
-      profileNameZh: "示例应用",
-      profileNameEn: "Sample App",
-      capabilities: { canCreate: true, canDelete: true, canRebuild: true, canGroup: false },
-      targets: isWindows
-        ? [
-            {
-              path: "C:\\Windows\\System32\\notepad.exe",
-              appName: "Notepad.exe",
-              label: "Notepad",
-              version: "10.0.26100",
-              isMain: true,
-              running: true,
-              pid: 7001,
-              startedAt: MOCK_NOW - 800,
-              outdated: false,
-              instanceCount: 1,
-              profileId: "sample",
-              slotId: null,
-              slotNumber: null,
-            },
-            {
-              path: "C:\\Windows\\System32\\notepad.exe",
-              appName: "Notepad.exe",
-              label: "",
-              version: "10.0.26100",
-              isMain: false,
-              running: false,
-              pid: null,
-              startedAt: null,
-              outdated: false,
-              instanceCount: 0,
-              profileId: "sample",
-              slotId: null,
-              slotNumber: null,
-            },
-          ]
-        : [
-            {
-              path: "/System/Applications/TextEdit.app",
-              appName: "TextEdit",
-              label: "TextEdit",
-              version: "4.1",
-              isMain: true,
-              running: true,
-              pid: 7001,
-              startedAt: MOCK_NOW - 800,
-              outdated: false,
-              instanceCount: 1,
-              profileId: "sample",
-              slotId: null,
-              slotNumber: null,
-            },
-            {
-              path: "/Applications/TextEdit 副本 2.app",
-              appName: "TextEdit",
-              label: "TextEdit 副本 2",
-              version: "4.1",
-              isMain: false,
-              running: false,
-              pid: null,
-              startedAt: null,
-              outdated: false,
-              instanceCount: 0,
-              profileId: "sample",
-              slotId: null,
-              slotNumber: null,
-            },
-          ],
-    }
-  : null;
+// MOCK_PROFILES 的 lark 可用性直接复用 platform.ts 的 isWindows（UA 或 ?win 预览参数）
+const MOCK_PROFILES: ProfileSummary[] = [
+  {
+    profileId: "wechat",
+    nameZh: "微信",
+    nameEn: "WeChat",
+    capabilities: { canCreate: true, canDelete: true, canRebuild: true, canGroup: false },
+    availableOnCurrentPlatform: true,
+  },
+  {
+    profileId: "lark",
+    nameZh: "飞书",
+    nameEn: "Feishu",
+    capabilities: { canCreate: true, canDelete: true, canRebuild: true, canGroup: false },
+    // lark 仅声明 macOS 平台（编译期事实）；预览加 ?win 即为 false 走查不支持态
+    availableOnCurrentPlatform: !isWindows,
+  },
+];
+
+const MOCK_LARK: WeChatInfo = {
+  installed: true,
+  path: "/Applications/Lark.app",
+  version: "131.0.6778.268",
+  bundleId: "com.electron.lark",
+};
+
+const MOCK_LARK_TARGETS: LaunchTarget[] = [
+  {
+    path: "/Applications/Lark.app",
+    appName: "Lark",
+    label: "Feishu",
+    version: "131.0.6778.268",
+    isMain: true,
+    running: true,
+    pid: 6101,
+    startedAt: MOCK_NOW - 3600,
+    outdated: false,
+    instanceCount: 1,
+    profileId: "lark",
+    slotId: null,
+    slotNumber: null,
+  },
+  {
+    path: "/Applications/Lark 工作号.app",
+    appName: "Lark",
+    label: "飞书小号",
+    version: "131.0.6778.268",
+    isMain: false,
+    running: false,
+    pid: null,
+    startedAt: null,
+    outdated: false,
+    instanceCount: 0,
+    profileId: "lark",
+    slotId: null,
+    slotNumber: null,
+  },
+];
 
 async function previewInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   await new Promise((r) => setTimeout(r, 150));
   switch (cmd) {
-    case "detect_profile":
+    case "detect_profile": {
+      if (args?.profileId === "lark") return MOCK_LARK as T;
       return (isWindows ? MOCK_WECHAT_WIN : MOCK_WECHAT) as T;
+    }
+    case "list_profiles":
+      return MOCK_PROFILES as T;
     case "list_launch_targets": {
-      if (import.meta.env.DEV && args?.profileId === "sample" && MOCK_SAMPLE) {
-        return MOCK_SAMPLE as T;
-      }
-      const targets = (isWindows ? MOCK_WIN_TARGETS : MOCK_TARGETS_MAC) as LaunchTarget[];
+      const isLark = args?.profileId === "lark";
+      const targets = (
+        isLark ? MOCK_LARK_TARGETS : (isWindows ? MOCK_WIN_TARGETS : MOCK_TARGETS_MAC)
+      ) as LaunchTarget[];
       const mock: ProfileTargets = {
-        profileId: "wechat",
-        profileNameZh: "微信",
-        profileNameEn: "WeChat",
+        profileId: isLark ? "lark" : "wechat",
+        profileNameZh: isLark ? "飞书" : "微信",
+        profileNameEn: isLark ? "Feishu" : "WeChat",
         capabilities: { canCreate: true, canDelete: true, canRebuild: true, canGroup: false },
         targets,
       };
@@ -249,6 +236,8 @@ export const detectProfile = (profileId: string) => call<WeChatInfo>("detect_pro
 
 export const checkRemoteStatus = () =>
   call<RemoteStatusSnapshot>("check_remote_status");
+
+export const listProfiles = () => call<ProfileSummary[]>("list_profiles");
 
 export const listLaunchTargets = (profileId: string) =>
   call<ProfileTargets>("list_launch_targets", { profileId });

@@ -1223,7 +1223,7 @@ impl EnginePlatform for MacOsPlatform {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::profiles::strategy::{DetectStrategy, VersionStrategy};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1584,8 +1584,8 @@ mod tests {
         assert!(!journal_file.exists());
     }
 
-    /// 走查注入环境变量互斥与清理
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// 走查注入环境变量互斥与清理（macos_patch.rs 的同名注入用例共享，防环境变量竞态）
+    pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     struct EnvGuard(&'static str);
 

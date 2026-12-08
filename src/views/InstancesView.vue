@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, type Component } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useAppStore } from "../stores/appStore";
 import * as api from "../api";
@@ -15,17 +15,9 @@ const store = useAppStore();
 // 平台分支：Windows 走"本体多开"模型（无副本操作），macOS 走副本模型
 const isWindows = sharedIsWindows;
 
-// ================= dev-only：示例应用 Profile 分组（Task 8b） =================
-// release 构建下 import.meta.env.DEV 被 Vite 静态替换为 false：三元分支被编译器剔除，
-// DevSampleGroup 的动态导入 chunk 不进产物——不发 IPC、不渲染；dev 下才有这个分组
-const isDev = import.meta.env.DEV;
-const DevSampleGroup = import.meta.env.DEV
-  ? defineAsyncComponent(() => import("../components/DevSampleGroup.vue"))
-  : (null as unknown as Component);
-
 // ================= 远程兼容清单门控（Spec：2026-11-23-v1.3-remote-manifest-spec.md F1/F3） =================
 // broken/disabled 禁新建；disabled 禁全部常规操作但保留已运行实例的激活/关闭
-const remoteStatus = computed(() => store.wechatStatus);
+const remoteStatus = computed(() => store.activeStatus);
 const createBlocked = computed(() => ["broken", "disabled"].includes(remoteStatus.value.status));
 const opsBlocked = computed(() => remoteStatus.value.status === "disabled");
 // 组合门控：门控规则 = Task 2 审查定案（能力开关 && 远程状态门控，平台 template 差异保留在各 v-if 原有前提里）；computed 收口 = Task 8 审查
@@ -255,17 +247,21 @@ async function confirmModal() {
 // ================= 创建进度弹框（后端分步事件驱动） =================
 const progressOpen = ref(false);
 const progressName = ref("");
-const progressStep = ref(0); // 0=克隆中 1=克隆完成 2=BundleID 完成 3=签名完成 4=完成
+const progressStep = ref(0);
 const progressFailed = ref(false);
 
-const stepKeys = computed(() => [
-  t("stepClone"),
-  t("stepBundle"),
-  t("stepSign"),
-  t("stepDone"),
-]);
+// 标签表按发起时激活 profile 的策略分档（Task 3 审查定案）：
+// copy-progress payload 无 strategy 字段，前端按 profileId 判定——
+// lark（ElectronPatch）4 步：复制/补丁封堵/改写签名信息/逐层重签；其他 3 步：复制/Bundle ID/签名
+const stepKeys = computed(() =>
+  store.activeProfileId === "lark"
+    ? [t("stepClone"), t("stepPatch"), t("stepSignInfo"), t("stepResign"), t("stepDone")]
+    : [t("stepClone"), t("stepBundle"), t("stepSign"), t("stepDone")],
+);
 
-const progressRatio = computed(() => Math.min(progressStep.value, 4) / 4);
+const progressRatio = computed(() =>
+  Math.min(progressStep.value, stepKeys.value.length) / stepKeys.value.length,
+);
 
 async function runCreateProgress(name: string) {
   progressName.value = name;
@@ -273,8 +269,9 @@ async function runCreateProgress(name: string) {
   progressFailed.value = false;
   progressOpen.value = true;
   try {
-    await api.generateCopy("wechat", name);
-    progressStep.value = 4;
+    await api.generateCopy(store.activeProfileId, name);
+    // 后端 emit 到最后一步（微信 3 / ElectronPatch 4），这里推进到「完成」档
+    progressStep.value = stepKeys.value.length;
     await store.refreshAll();
     store.showMessage(t("copyCreated", { name }), "info");
     await new Promise((r) => setTimeout(r, 450));
@@ -302,7 +299,7 @@ async function runRebuildAll() {
   rebuildAllDone.value = 0;
   try {
     // total 从第一个事件获取（命令内部过滤落后副本）
-    await api.rebuildAll("wechat");
+    await api.rebuildAll(store.activeProfileId);
     await store.refreshAll();
   } catch (e) {
     store.showMessage(String(e), "error");
@@ -353,9 +350,13 @@ onUnmounted(() => {
 });
 
 // ================= 列表渲染辅助 =================
-/** 主程序默认 label 为后端标记值 "WeChat"，按界面语言映射；备注名原样显示 */
+/** 主程序无备注时 label 为后端标记值（profile 英文名），按界面语言映射；备注名原样显示 */
 function displayName(x: LaunchTarget): string {
-  return x.isMain && x.label === "WeChat" ? t("wechat") : x.label;
+  const p = store.activeProfile;
+  if (x.isMain && p && x.label === p.nameEn) {
+    return locale.value === "en" ? p.nameEn : p.nameZh;
+  }
+  return x.label;
 }
 
 /** 槽位显示名：自定义名优先，否则“实例 N”；无槽位返回未关联文案 */
@@ -396,6 +397,10 @@ function localeTimeTag() {
 const anyDialogOpen = computed(
   () => showModal.value || progressOpen.value || rebuildAllOpen.value,
 );
+
+// ================= 平台不支持态（v1.7） =================
+// 激活 profile 未声明当前平台：引导块替代检测卡，实例列表区隐藏（不发实例数据请求）
+const activeSupported = computed(() => store.activeSupported);
 </script>
 
 <template>
@@ -403,7 +408,7 @@ const anyDialogOpen = computed(
   <header class="page-head">
     <div class="head-fill">
       <h1 class="page-title">{{ t("instancesTitle") }}</h1>
-      <p class="page-sub">{{ isWindows ? t("instancesSubWin") : t("instancesSubMac") }}</p>
+      <p class="page-sub">{{ t(isWindows ? "instancesSubWin" : "instancesSubMac", { name: store.activeProfileName }) }}</p>
     </div>
     <button v-if="!isWindows && canShowCreate" class="btn primary lg" :disabled="store.busy || anyDialogOpen" @click="openCreate">
       <span aria-hidden="true" v-html="icons.plus"></span>
@@ -411,7 +416,29 @@ const anyDialogOpen = computed(
     </button>
   </header>
 
+  <!-- 应用切换器（design.md 结构章：app-tabs）；不可用应用 tab 置灰仍可点 → 引导态 -->
+  <nav v-if="store.visibleProfiles.length > 1" class="app-tabs" :aria-label="t('instancesTitle')">
+    <button
+      v-for="p in store.visibleProfiles"
+      :key="p.profileId"
+      class="app-tab"
+      :class="{ active: p.profileId === store.activeProfileId, unsupported: !p.availableOnCurrentPlatform }"
+      :data-profile-id="p.profileId"
+      :aria-current="p.profileId === store.activeProfileId ? 'page' : undefined"
+      @click="store.switchProfile(p.profileId)"
+    >
+      {{ locale === "en" ? p.nameEn : p.nameZh }}
+    </button>
+  </nav>
+
   <div class="content">
+    <!-- 平台不支持态：引导块替代检测卡，下方实例区整体隐藏 -->
+    <div v-if="!activeSupported" class="notice-strip" data-kind="warn">
+      <span aria-hidden="true" v-html="icons.warn"></span>
+      <span class="head-fill">{{ t("profileUnsupported", { name: store.activeProfileName }) }}</span>
+    </div>
+
+    <template v-else>
     <!-- 环境检测条 -->
     <div class="env-strip">
       <span class="env-icon" aria-hidden="true">
@@ -421,13 +448,13 @@ const anyDialogOpen = computed(
       <div class="env-body">
         <div class="env-title">
           <template v-if="store.info?.installed">
-            {{ t("wechatInstalled") }}<span v-if="store.info.version" class="ver-chip">v{{ store.info.version }}</span>
+            {{ t("appInstalled", { name: store.activeProfileName }) }}<span v-if="store.info.version" class="ver-chip">v{{ store.info.version }}</span>
           </template>
-          <template v-else>{{ t("wechatMissing") }}</template>
+          <template v-else>{{ t("appMissing", { name: store.activeProfileName }) }}</template>
         </div>
         <div class="env-path">
           <span v-if="store.info?.path" class="path-text">{{ store.info.path }}</span>
-          <span v-else class="path-text">{{ isWindows ? t("wechatMissingWinHint") : t("wechatMissingMacHint") }}</span>
+          <span v-else class="path-text">{{ t(isWindows ? "appMissingWinHint" : "appMissingMacHint", { name: store.activeProfileName }) }}</span>
         </div>
       </div>
     </div>
@@ -441,7 +468,7 @@ const anyDialogOpen = computed(
     <!-- 版本落后警示（macOS 副本模型）；disabled 时重建入口一并隐藏 -->
     <div v-if="!isWindows && outdatedCount" class="warn-strip">
       <span aria-hidden="true" v-html="icons.warn"></span>
-      <span class="head-fill">{{ t("outdatedWarning", { n: outdatedCount }) }}</span>
+      <span class="head-fill">{{ t("outdatedWarning", { n: outdatedCount, name: store.activeProfileName }) }}</span>
       <button v-if="canShowRebuild" class="btn" :disabled="store.busy || anyDialogOpen" @click="openRebuildAll">
         {{ t("rebuildAll") }}
       </button>
@@ -476,7 +503,7 @@ const anyDialogOpen = computed(
                 <span v-if="x.pid && x.startedAt" class="sep">·</span>
                 <span v-if="x.startedAt">{{ t("startedAt", { time: startTime(x.startedAt) }) }}</span>
               </template>
-              <template v-else>{{ t("outdatedHint") }}</template>
+              <template v-else>{{ t("outdatedHint", { name: store.activeProfileName }) }}</template>
             </div>
           </div>
           <div class="actions">
@@ -515,7 +542,7 @@ const anyDialogOpen = computed(
       <div v-else class="empty">
         <img class="empty-logo" :src="logo" alt="">
         <div class="empty-title">{{ t("emptyTitle") }}</div>
-        <p class="empty-sub">{{ t("emptySub") }}</p>
+        <p class="empty-sub">{{ t("emptySub", { name: store.activeProfileName }) }}</p>
         <button v-if="canShowCreate" class="btn primary" :disabled="store.busy || anyDialogOpen" @click="openCreate">
           {{ t("createCopy") }}
         </button>
@@ -609,9 +636,7 @@ const anyDialogOpen = computed(
         </button>
       </div>
     </template>
-
-    <!-- dev-only 示例应用分组（Task 8b）：release 构建下编译剔除，永不渲染 -->
-    <DevSampleGroup v-if="isDev" />
+    </template>
   </div>
 
   <!-- 通用弹框（改名 / 删除确认 / 重建确认 / 全部重建确认）；点空白不关闭，防误触，Esc 可关 -->

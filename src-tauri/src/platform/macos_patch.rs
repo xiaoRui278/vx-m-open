@@ -173,6 +173,11 @@ fn collect_nested_bundles(app: &Path) -> Vec<PathBuf> {
 /// 不用 --deep：--deep 的嵌套签名顺序不可控且会覆盖嵌套 bundle 的
 /// 权限/entitlements，逐层显式签名是 Electron 应用重签的正确姿势。
 pub fn sign_layered(app: &Path) -> PlatformResult<()> {
+    // 走查注入：与 macos.rs sign_app 的 VXMO_WALKTHROUGH_FAIL_SIGN 同款语义
+    //（环境变量存在时返回错误模拟签名失败），供走查测试覆盖 ElectronPatch 管线
+    if std::env::var("VXMO_WALKTHROUGH_FAIL_SIGN").is_ok() {
+        return Err("模拟签名失败（走查注入）".into());
+    }
     for bundle in collect_nested_bundles(app) {
         codesign_no_deep(&bundle)?;
     }
@@ -374,5 +379,19 @@ mod tests {
         // 按路径字典序 Frameworks < PlugIns → A.framework 在前。
         // 关键不变量：嵌套 helper 先于父 bundle 重签，外层最后签。
         assert_eq!(names, vec!["B.app", "A.framework", "C.app"]);
+    }
+
+    /// 走查注入：VXMO_WALKTHROUGH_FAIL_SIGN 存在时 sign_layered 直接报错，
+    /// 与 macos.rs sign_app 的注入点同语义（供走查覆盖 ElectronPatch 签名失败路径）
+    #[test]
+    fn sign_layered_walkthrough_fail_sign() {
+        use crate::platform::macos::tests::ENV_LOCK;
+        // 与 macos.rs 的同名注入用例共享互斥锁：环境变量是进程级全局，禁止并发竞态
+        let _env = ENV_LOCK.lock().unwrap();
+        std::env::set_var("VXMO_WALKTHROUGH_FAIL_SIGN", "1");
+        let temp = TempDir::new("walkthrough-fail-sign");
+        let result = sign_layered(temp.path());
+        std::env::remove_var("VXMO_WALKTHROUGH_FAIL_SIGN");
+        assert_eq!(result.unwrap_err(), "模拟签名失败（走查注入）");
     }
 }

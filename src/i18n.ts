@@ -27,31 +27,31 @@ const messages = {
     navInstances: "实例管理",
     navSettings: "设置",
     instancesTitle: "实例管理",
-    instancesSubMac: "创建微信副本并管理多个账号的启动、改名与删除",
-    instancesSubWin: "直接多开微信本体，无需创建副本——每次启动新实例即可登录不同账号",
+    instancesSubMac: "创建{name}副本并管理多个账号的启动、改名与删除",
+    instancesSubWin: "直接多开{name}本体，无需创建副本——每次启动新实例即可登录不同账号",
     settingsTitle: "设置",
     settingsSub: "语言、主题、路径与关于信息",
 
-    // 环境检测
-    wechatInstalled: "微信已安装",
-    wechatMissing: "未检测到微信",
-    wechatMissingMacHint: "请确认微信已安装到 /Applications 目录",
-    wechatMissingWinHint: "请确认微信已安装（默认安装目录或注册表指定路径）",
+    // 环境检测（{name} = 当前激活应用名，切换器注入）
+    appInstalled: "{name}已安装",
+    appMissing: "未检测到{name}",
+    appMissingMacHint: "请确认{name}已安装到 /Applications 目录",
+    appMissingWinHint: "请确认{name}已安装（默认安装目录或注册表指定路径）",
 
-    // dev-only 示例应用分组（Task 8b）
-    devSampleNote: "仅开发构建可见",
+    // 应用切换器（v1.7）：激活 profile 未声明当前平台时的引导态
+    profileUnsupported: "{name} 多开暂不支持当前平台，试点中",
 
     // 实例（macOS）
     copiesLabel: "实例",
     createCopy: "创建副本",
-    outdatedWarning: "微信已升级，{n} 个副本版本落后，建议重建（账号数据保留）",
+    outdatedWarning: "{name}已升级，{n} 个副本版本落后，建议重建（账号数据保留）",
     rebuildAll: "全部重建",
     emptyTitle: "还没有任何实例",
-    emptySub: "创建第一个副本，即可用另一个账号同时登录微信",
+    emptySub: "创建第一个副本，即可用另一个账号同时登录{name}",
     main: "主程序",
     wechat: "微信",
     copy: "副本",
-    outdatedHint: "微信升级后需重建副本",
+    outdatedHint: "{name}升级后需重建副本",
     launch: "启动",
     activate: "激活",
     close: "关闭",
@@ -103,12 +103,15 @@ const messages = {
     saving: "保存中…",
     defaultCopyName: "副本 {n}",
 
-    // 创建进度弹框
+    // 创建进度弹框（标签表按激活 profile 的策略分档：微信 3 步 / ElectronPatch 4 步）
     progressTitle: "正在创建「{name}」",
     progressHint: "克隆并重签名通常需要约 10 秒，期间请勿退出应用。",
     stepClone: "克隆主程序（APFS）",
     stepBundle: "修改 Bundle ID",
     stepSign: "重签名副本",
+    stepPatch: "补丁与封堵更新器",
+    stepSignInfo: "改写签名信息",
+    stepResign: "逐层重签",
     stepDone: "完成",
 
     // 全部重建进度弹框
@@ -200,29 +203,28 @@ const messages = {
     navInstances: "Instances",
     navSettings: "Settings",
     instancesTitle: "Instance Manager",
-    instancesSubMac: "Create WeChat copies and manage launching, renaming and removal of multiple accounts",
-    instancesSubWin: "Run multiple WeChat instances directly — no copies needed, launch a new instance for each account",
+    instancesSubMac: "Create {name} copies and manage launching, renaming and removal of multiple accounts",
+    instancesSubWin: "Run multiple {name} instances directly — no copies needed, launch a new instance for each account",
     settingsTitle: "Settings",
     settingsSub: "Language, theme, paths and about",
 
-    wechatInstalled: "WeChat installed",
-    wechatMissing: "WeChat not detected",
-    wechatMissingMacHint: "Make sure WeChat is installed in /Applications",
-    wechatMissingWinHint: "Make sure WeChat is installed (default directory or registry path)",
+    appInstalled: "{name} installed",
+    appMissing: "{name} not detected",
+    appMissingMacHint: "Make sure {name} is installed in /Applications",
+    appMissingWinHint: "Make sure {name} is installed (default directory or registry path)",
 
-    // Dev-only sample group (Task 8b)
-    devSampleNote: "Dev build only",
+    profileUnsupported: "{name} multi-instance is not yet supported on this platform (pilot)",
 
     copiesLabel: "Instances",
     createCopy: "Create Copy",
-    outdatedWarning: "WeChat has been updated. {n} copies are outdated — rebuild recommended (account data is kept)",
+    outdatedWarning: "{name} has been updated. {n} copies are outdated — rebuild recommended (account data is kept)",
     rebuildAll: "Rebuild All",
     emptyTitle: "No instances yet",
-    emptySub: "Create your first copy to sign in to WeChat with another account",
+    emptySub: "Create your first copy to sign in to {name} with another account",
     main: "Main",
     wechat: "WeChat",
     copy: "Copy",
-    outdatedHint: "Rebuild required after WeChat update",
+    outdatedHint: "Rebuild required after {name} update",
     launch: "Launch",
     activate: "Activate",
     close: "Quit",
@@ -277,6 +279,9 @@ const messages = {
     stepClone: "Clone main app (APFS)",
     stepBundle: "Modify Bundle ID",
     stepSign: "Re-sign copy",
+    stepPatch: "Patch & block updaters",
+    stepSignInfo: "Rewrite signing info",
+    stepResign: "Layered re-sign",
     stepDone: "Done",
 
     rebuildAllTitle: "Rebuilding outdated copies",

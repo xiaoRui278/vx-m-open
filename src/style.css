@@ -412,6 +412,55 @@ button:disabled { cursor: not-allowed; }
 
 .content { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 24px 28px; }
 
+/* ---- 应用切换器（design.md 结构章：app-tabs）---- */
+.app-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 24px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.app-tab {
+  appearance: none;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text-2);
+  padding: 8px 14px 10px;
+  border-radius: var(--radius-ctl) var(--radius-ctl) 0 0;
+  cursor: pointer;
+  position: relative;
+}
+
+.app-tab:hover { background: var(--surface-2); color: var(--text); }
+
+.app-tab.active { background: var(--surface); color: var(--text); font-weight: 600; }
+
+/* 选中指示条：mac 2px / win 3px，复用平台导航指示条语言 */
+.app-tab.active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--accent);
+}
+
+:root[data-platform="windows"] .app-tab.active::after { height: 3px; }
+
+/* 平台不可用：弱化文字，仍可点击（进入不支持态引导），不加禁用语义 */
+.app-tab.unsupported { color: var(--text-3); }
+.app-tab.unsupported:hover { color: var(--text-2); }
+.app-tab.unsupported.active { color: var(--text-2); }
+
+.app-tab:focus-visible { outline: none; box-shadow: var(--ring); }
+
+:root[data-platform="windows"] .app-tabs { padding: 4px 24px 0; }
+:root[data-platform="windows"] .app-tab { padding: 6px 14px 9px; }
+
 .view { display: block; animation: fade-in 0.18s ease-out; }
 
 /* ---- 更新提醒条 ---- */
