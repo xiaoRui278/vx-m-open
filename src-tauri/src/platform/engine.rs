@@ -69,6 +69,23 @@ fn require(_p: &AppProfile) -> Result<&'static dyn EnginePlatform, String> {
     Err("当前平台尚未支持".into())
 }
 
+/// profile 是否声明当前平台（list_profiles 可用性判定的唯一口径，与 require 同
+/// cfg 结构）；第三平台一律 false，杜绝把 wechat 误报成可用
+#[cfg(target_os = "macos")]
+pub fn supports_current_platform(p: &AppProfile) -> bool {
+    p.macos.is_some()
+}
+
+#[cfg(target_os = "windows")]
+pub fn supports_current_platform(p: &AppProfile) -> bool {
+    p.windows.is_some()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn supports_current_platform(_p: &AppProfile) -> bool {
+    false
+}
+
 pub fn detect(profile_id: &str) -> PlatformResult<WeChatInfo> {
     let p = resolve(profile_id)?;
     require(p)?.detect_app()

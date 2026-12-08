@@ -105,19 +105,17 @@ pub fn get(profile_id: &str) -> Option<&'static AppProfile> {
 
 /// 全部内置 profile id（确定性顺序：wechat 恒首，其余字典序）。
 /// HashMap 遍历序不稳定，UI 列表必须走此函数拿到稳定排序。
+/// 排序键用布尔元组：false < true 保证 wechat 恒首，其余按 id 字典序。
 pub fn all_ids() -> Vec<String> {
     let mut ids: Vec<String> = REGISTRY.keys().cloned().collect();
-    ids.sort_by(|a, b| {
-        let key = |s: &str| {
-            if s == "wechat" {
-                "0".to_string()
-            } else {
-                s.to_string()
-            }
-        };
-        key(a).cmp(&key(b))
-    });
+    ids.sort_by_key(|s| (s != "wechat", s.clone()));
     ids
+}
+
+/// 全部内置 profile（顺序同 all_ids：wechat 恒首，其余字典序）；
+/// 供命令层直接取元信息，免去 id→get 回程
+pub fn all() -> Vec<&'static AppProfile> {
+    all_ids().iter().filter_map(|id| REGISTRY.get(id)).collect()
 }
 
 #[cfg(test)]

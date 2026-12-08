@@ -92,26 +92,21 @@ pub struct ProfileSummary {
     pub available_on_current_platform: bool,
 }
 
-/// 全部内置 profile 概要（顺序 = registry::all_ids 的确定性顺序，wechat 恒首）。
+/// 全部内置 profile 概要（顺序 = registry::all 的确定性顺序，wechat 恒首）。
 /// 不做 sample 特判：release 构建无 sample 是 cfg 门控的编译期事实；
 /// dev 构建下 sample 是否出现在列表由 UI 层决定。
 #[tauri::command]
 pub async fn list_profiles() -> Result<Vec<ProfileSummary>, String> {
     run_blocking(move || {
-        let summaries = crate::profiles::registry::all_ids()
-            .iter()
-            .filter_map(|id| crate::profiles::registry::get(id))
+        let summaries = crate::profiles::registry::all()
+            .into_iter()
             .map(|p| ProfileSummary {
                 profile_id: p.id.clone(),
                 name_zh: p.name.zh.clone(),
                 name_en: p.name.en.clone(),
                 capabilities: p.capabilities,
-                available_on_current_platform: if cfg!(target_os = "macos") {
-                    p.macos.is_some()
-                } else {
-                    // 非 macOS（含 Windows 及其他平台兜底）按 windows 声明判定
-                    p.windows.is_some()
-                },
+                // 可用性唯一口径 = 引擎 require 的同构判定
+                available_on_current_platform: provider::supports_current_platform(p),
             })
             .collect::<Vec<_>>();
         Ok(summaries)
