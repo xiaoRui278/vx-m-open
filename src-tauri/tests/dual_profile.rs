@@ -18,8 +18,9 @@ fn dual_profiles_coexist() {
     assert_ne!(wechat.id, lark.id);
     assert_ne!(wechat.id, sample.id);
     assert_ne!(lark.id, sample.id);
-    // lark 仅声明 macOS，与 wechat（双平台）/sample 形成平台覆盖互补
-    assert!(lark.windows.is_none(), "lark 仅声明 macOS");
+    // lark windows 块为 PoC 测试声明（mutex 策略，真机验证用，非正式支持，
+    // 见 registry.rs 溯源注释）；与 wechat（正式双平台）/sample 形成互补
+    assert!(lark.windows.is_some(), "lark PoC 临时声明 Windows");
     assert!(lark.macos.is_some());
 }
 

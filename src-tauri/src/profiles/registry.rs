@@ -35,6 +35,20 @@ const WECHAT_JSON: &str = include_str!("../../profiles/builtin/wechat.json");
 ///   声明 `Contents/Frameworks/darwin_updater` 精确匹配必然落空，封堵静默
 ///   失效且更新器被正常重签恢复可执行性。改声明 `Libraries/darwin_updater`
 ///   后版本号无关；validation 强制声明项含路径分隔符，防误伤全树同名文件
+///
+/// **windows 块 = PoC 测试声明（非正式支持，v1.7.0 临时加入，结论回填后本块去留待定）**：
+/// - 目的：让用户 Windows 真机验证「mutex 路径能否让飞书 Windows 独立第二实例」——这是唯一待回答的问题
+/// - mutexMarks 取值依据：`close_wechat_mutex_inner`（windows.rs）对目标进程 Mutant 句柄名做
+///   **大小写敏感的子串包含匹配**（`n.contains(mark)`），故取广谱大小写片段
+///   `Feishu / Lark / lark / Singleton`——全部为**未实测猜测**；命中失败时引擎返回的
+///   Mutant 名称样本即真实互斥体名，据此回填精确片段
+/// - 注册表键 `Software\Lark Office` / `Software\Feishu`、installPathValue=InstallPath：未验证猜测
+/// - `%LOCALAPPDATA%` 回退目录**引擎不展开环境变量**（`detect()` 直接把字符串交给
+///   `find_exe`，windows.rs 无任何 env 展开逻辑），该条目恒探测落空，实际探测靠注册表与
+///   Program Files 两条；保留是为了 PoC 期声明完整，正式化时需引擎侧加展开或改为具体路径
+/// - 数据目录隔离机制在 Windows **完全未知**：Mac 侧 Chromium ProcessSingleton 锚定硬编码
+///   数据目录名 LarkShell，Windows 是否同样锚定、双开是否共用同一数据目录引发锁冲突，
+///   均待真机 PoC 回答
 const LARK_JSON: &str = include_str!("../../profiles/builtin/lark.json");
 
 /// 测试 Profile（仅 test/debug 构建注入；release 构建不存在，见 `EXTRA_SOURCES`）
@@ -199,7 +213,12 @@ mod tests {
     fn lark_profile_in_all_builds() {
         let p = get("lark").expect("lark 在册");
         assert_eq!(p.id, "lark");
-        assert!(p.windows.is_none(), "lark 仅声明 macOS");
+        // windows 块为 PoC 测试声明（mutex 策略，真机验证用，非正式支持——见上方溯源注释）
+        let w = p.windows.as_ref().expect("lark PoC 临时声明 Windows");
+        assert_eq!(
+            w.multi_instance.strategy,
+            crate::profiles::strategy::MultiInstanceStrategy::Mutex
+        );
         assert!(p.macos.is_some());
     }
 

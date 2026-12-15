@@ -29,5 +29,28 @@
     "terminate": { "strategy": "sigtermThenKill", "graceMs": 2000, "pollIntervalMs": 150, "maxPolls": 13 },
     "delete": "moveToTrash",
     "rebuild": "cloneReplace"
+  },
+  "windows": {
+    "detect": {
+      "strategy": "registryThenPaths",
+      "exeNames": ["Feishu.exe"],
+      "registryKeys": ["Software\\Lark Office", "Software\\Feishu"],
+      "installPathValue": "InstallPath",
+      "fallbackDirs": [
+        "C:\\Program Files\\Lark Office",
+        "C:\\Program Files (x86)\\Lark Office",
+        "%LOCALAPPDATA%\\Lark Office\\Application"
+      ],
+      "versionStrategy": "fileVersion"
+    },
+    "multiInstance": {
+      "strategy": "mutex",
+      "mutexMarks": ["Feishu", "Lark", "lark", "Singleton"]
+    },
+    "launch": "suspendedThenCloseMutex",
+    "activate": "focusWindowByPid",
+    "terminate": { "strategy": "terminateProcess", "graceMs": 2000, "pollIntervalMs": 0, "maxPolls": 0 },
+    "delete": "unsupported",
+    "rebuild": "unsupported"
   }
 }

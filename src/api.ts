@@ -146,7 +146,8 @@ const MOCK_PROFILES: ProfileSummary[] = [
     nameZh: "飞书",
     nameEn: "Feishu",
     capabilities: { canCreate: true, canDelete: true, canRebuild: true, canGroup: false },
-    // lark 仅声明 macOS 平台（编译期事实）；预览加 ?win 即为 false 走查不支持态
+    // lark Windows 块为 PoC 测试声明（mutex 策略，真机验证用）；mock 固定保持
+    // macOS 态（?win 走查不支持态的能力），PoC 去留不联动 mock
     availableOnCurrentPlatform: !isWindows,
     // 与 lark.json 内置本地默认一致（离线/未同步清单时前端达限提示的兜底口径）
     maxInstances: 2,
