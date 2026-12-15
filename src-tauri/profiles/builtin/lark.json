@@ -17,7 +17,7 @@
       "strategy": "electronPatch",
       "copy": { "strategy": "apfsClone", "fallback": "recursiveCopy" },
       "dataDirPatch": { "from": "LarkShell", "to": "LarkShe1l" },
-      "updaterPaths": ["Contents/Frameworks/darwin_updater"],
+      "updaterPaths": ["Libraries/darwin_updater"],
       "bundleIdPattern": "com.electron.lark{n}",
       "bundleIdStartAt": 2,
       "displayNameKeys": ["CFBundleName", "CFBundleDisplayName"],

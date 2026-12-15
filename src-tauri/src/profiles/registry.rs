@@ -29,6 +29,12 @@ const WECHAT_JSON: &str = include_str!("../../profiles/builtin/wechat.json");
 ///   不随 Bundle ID / --user-data-dir / HOME 迁移（本机三项实测均失败）
 /// - ElectronPatch 管线：复制 → LarkShell 等长补丁 → 封堵 darwin_updater → 改 Bundle ID → 逐层 ad-hoc 重签
 /// - 补丁目标名 LarkShe1l（数字 1，非笔误）
+/// - updaterPaths 语义为「组件级路径后缀匹配」（JSON 无注释，语义在此溯源）：
+///   真实更新器路径带版本号目录 `Versions/131.0.6778.268/Libraries/darwin_updater`
+///   （v1.7.0 真机取证 /Applications/副本 2.app），随飞书版本变化——首发版
+///   声明 `Contents/Frameworks/darwin_updater` 精确匹配必然落空，封堵静默
+///   失效且更新器被正常重签恢复可执行性。改声明 `Libraries/darwin_updater`
+///   后版本号无关；validation 强制声明项含路径分隔符，防误伤全树同名文件
 const LARK_JSON: &str = include_str!("../../profiles/builtin/lark.json");
 
 /// 测试 Profile（仅 test/debug 构建注入；release 构建不存在，见 `EXTRA_SOURCES`）

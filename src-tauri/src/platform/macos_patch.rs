@@ -43,20 +43,42 @@ fn is_macho(path: &Path) -> std::io::Result<bool> {
         .any(|&m| u32::from_le_bytes(magic) == m || u32::from_be_bytes(magic) == m))
 }
 
-/// 递归收集 root 下所有 Mach-O 文件（魔数判定）。
-/// 符号链接一律不跟随（避免环路与逃出副本目录）。
-fn collect_macho_files(root: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+/// 递归收集 root 下所有普通文件（不跟随符号链接，避免环路与逃出副本目录）。
+fn collect_regular_files(root: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
         let path = entry.path();
         if file_type.is_dir() {
-            collect_macho_files(&path, out)?;
-        } else if file_type.is_file() && is_macho(&path)? {
+            collect_regular_files(&path, out)?;
+        } else if file_type.is_file() {
             out.push(path);
         }
     }
     Ok(())
+}
+
+/// 递归收集 root 下所有 Mach-O 文件（魔数判定）。
+fn collect_macho_files(root: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    let mut files = Vec::new();
+    collect_regular_files(root, &mut files)?;
+    for path in files {
+        if is_macho(&path)? {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// 更新器声明的组件级后缀匹配：相对路径以任一声明项结尾即命中。
+///
+/// 必须按整组件比较而非裸字符串 ends_with（"Libraries/darwin_updater"
+/// 不应误命中 darwin_updater2）。取证事实（v1.7.0 飞书真机）：真实路径
+/// 带版本号目录 `Versions/<版本>/Libraries/darwin_updater`，随飞书版本
+/// 变化——精确相对路径声明必然落空（首发版因此静默漏封堵），后缀匹配
+/// 使版本号无关。Path::ends_with 即组件级语义，直接复用标准库保证正确性。
+fn is_blocked_updater(rel: &Path, updater_paths: &[String]) -> bool {
+    updater_paths.iter().any(|decl| rel.ends_with(decl))
 }
 
 /// 在单个文件中做等长字节替换，返回命中次数；无命中的文件不写回
@@ -109,21 +131,32 @@ pub fn patch_data_dir(app: &Path, from: &str, to: &str) -> PlatformResult<(usize
     Ok((files, hits))
 }
 
-/// 封堵更新器：对 profile 声明的相对路径去可执行位（chmod 0644）。
-/// 路径不存在（某些版本不带此文件）→ 跳过，不算失败。返回封堵数。
+/// 封堵更新器：递归走 Contents 全树，对相对路径命中任一声明项
+/// （`is_blocked_updater` 组件级后缀匹配）的文件去可执行位（chmod 0644）。
+/// 版本号目录无关（真实路径 `Versions/<版本>/Libraries/darwin_updater`）。
+/// 无命中（某些版本/应用不带此文件）→ 返回 0，不算失败。返回封堵数。
 pub fn block_updaters(app: &Path, updater_paths: &[String]) -> PlatformResult<usize> {
     use std::os::unix::fs::PermissionsExt;
-    let mut blocked = 0usize;
-    for rel in updater_paths {
-        let target = app.join(rel);
-        if !target.is_file() {
-            continue;
+    let mut all_files = Vec::new();
+    collect_regular_files(&app.join("Contents"), &mut all_files)
+        .map_err(|e| format!("遍历副本文件失败：{e}"))?;
+    let mut matched: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    for path in all_files {
+        // 非副本内文件（不可能，防御性）：跳过不匹配
+        if let Ok(rel) = path.strip_prefix(app) {
+            if is_blocked_updater(rel, updater_paths) {
+                matched.insert(path);
+            }
         }
-        let mut perms = fs::metadata(&target)
-            .map_err(|e| format!("读取更新器权限失败（{rel}）：{e}"))?
+    }
+    let mut blocked = 0usize;
+    for target in &matched {
+        let mut perms = fs::metadata(target)
+            .map_err(|e| format!("读取更新器权限失败（{}）：{e}", target.display()))?
             .permissions();
         perms.set_mode(0o644);
-        fs::set_permissions(&target, perms).map_err(|e| format!("封堵更新器失败（{rel}）：{e}"))?;
+        fs::set_permissions(target, perms)
+            .map_err(|e| format!("封堵更新器失败（{}）：{e}", target.display()))?;
         blocked += 1;
     }
     Ok(blocked)
@@ -233,12 +266,10 @@ fn bundle_main_execs(bundle: &Path) -> Vec<PathBuf> {
 fn collect_sign_targets(app: &Path, updater_paths: &[String]) -> std::io::Result<Vec<PathBuf>> {
     let bundles = collect_nested_bundles(app);
 
-    // 排除集：已封堵 updater（block_updaters 同款 app.join 相对路径）+
-    // 主可执行捷径命中（嵌套 bundle + 外层 app）
+    // 排除集：主可执行捷径命中（嵌套 bundle + 外层 app）；已封堵 updater
+    // 与 block_updaters 同口径（is_blocked_updater 组件级后缀匹配，版本号
+    // 目录无关——排除掉才不会被重签恢复可执行性）
     let mut excluded: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-    for rel in updater_paths {
-        excluded.insert(app.join(rel));
-    }
     let mut exec_sources: Vec<&Path> = bundles.iter().map(|p| p.as_path()).collect();
     exec_sources.push(app);
     for bundle in &exec_sources {
@@ -249,7 +280,14 @@ fn collect_sign_targets(app: &Path, updater_paths: &[String]) -> std::io::Result
 
     let mut targets: Vec<PathBuf> = Vec::new();
     collect_macho_files(&app.join("Contents"), &mut targets)?;
-    targets.retain(|p| !excluded.contains(p));
+    targets.retain(|p| {
+        if excluded.contains(p) {
+            return false;
+        }
+        // strip_prefix 失败（防御性，不可能）：保守保留进签名清单
+        p.strip_prefix(app)
+            .map_or(true, |rel| !is_blocked_updater(rel, updater_paths))
+    });
     targets.extend(bundles);
     // 深度降序 = 先签最深的对象；同级按路径字典序保证确定性
     targets.sort_by(|a, b| {
@@ -436,22 +474,63 @@ mod tests {
         write_file(&updater, b"#!/bin/sh\n");
         fs::set_permissions(&updater, fs::Permissions::from_mode(0o755)).unwrap();
 
-        let blocked = block_updaters(&app, &["Contents/Frameworks/darwin_updater".to_string()])
-            .expect("封堵应成功");
+        // 声明项为路径后缀口径（含分隔符），组件级匹配命中
+        let blocked =
+            block_updaters(&app, &["Frameworks/darwin_updater".to_string()]).expect("封堵应成功");
         assert_eq!(blocked, 1);
         let mode = fs::metadata(&updater).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o644);
 
-        // 不存在的路径：跳过不算失败
+        // 不存在（无任何文件命中声明项）：跳过不算失败
         let blocked = block_updaters(
             &app,
             &[
                 "Contents/Frameworks/missing_updater".to_string(),
-                "Contents/Frameworks/darwin_updater".to_string(),
+                "Frameworks/darwin_updater".to_string(),
             ],
         )
         .expect("缺失路径应跳过而非报错");
         assert_eq!(blocked, 1);
+    }
+
+    /// v1.7.0 飞书真机取证：真实更新器路径带版本号目录
+    /// Versions/<版本>/Libraries/darwin_updater（随飞书版本变化），
+    /// 精确相对路径声明必然落空 → 静默漏封堵。后缀匹配使版本号无关。
+    #[test]
+    fn block_updaters_suffix_matches_versioned_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new("block-updater-versioned");
+        let app = temp.path().join("Lark.app");
+        let updater = app.join(
+            "Contents/Frameworks/F.framework/Versions/131.0.6778.268/Libraries/darwin_updater",
+        );
+        write_file(&updater, b"#!/bin/sh\n");
+        fs::set_permissions(&updater, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let blocked =
+            block_updaters(&app, &["Libraries/darwin_updater".to_string()]).expect("封堵应成功");
+        assert_eq!(blocked, 1, "版本号目录下的 updater 必须被后缀匹配命中");
+        let mode = fs::metadata(&updater).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644);
+    }
+
+    /// 组件级匹配：裸字符串 ends_with 会误命中 darwin_updater2 这类同名
+    /// 前缀文件，必须按整组件比较。
+    #[test]
+    fn block_updaters_does_not_match_same_prefix_different_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new("block-updater-prefix");
+        let app = temp.path().join("Lark.app");
+        let updater =
+            app.join("Contents/Frameworks/F.framework/Versions/1/Libraries/darwin_updater2");
+        write_file(&updater, b"#!/bin/sh\n");
+        fs::set_permissions(&updater, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let blocked =
+            block_updaters(&app, &["Libraries/darwin_updater".to_string()]).expect("遍历应成功");
+        assert_eq!(blocked, 0, "组件不整等（darwin_updater2）不得命中");
+        let mode = fs::metadata(&updater).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755, "未命中文件的权限必须原样保留");
     }
 
     #[test]
@@ -541,9 +620,8 @@ mod tests {
             &macho_magic_bytes(),
         );
 
-        let targets =
-            collect_sign_targets(&app, &["Contents/Frameworks/darwin_updater".to_string()])
-                .expect("收集签名对象应成功");
+        let targets = collect_sign_targets(&app, &["Frameworks/darwin_updater".to_string()])
+            .expect("收集签名对象应成功");
         let names: Vec<String> = targets
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
@@ -564,6 +642,28 @@ mod tests {
         assert!(
             names.contains(&"libbackend.dylib".to_string()),
             "framework 内松散 dylib 必须在清单中"
+        );
+    }
+
+    /// 连带影响面：签名排除集与封堵同口径——版本号路径下的更新器不进
+    /// 签名清单（否则签名恢复可执行性，更新器运行后覆盖补丁文件使双开
+    /// 静默失效）。
+    #[test]
+    fn sign_targets_exclude_blocked_updater_suffix() {
+        let temp = TempDir::new("sign-exclude-suffix");
+        let app = temp.path().join("Lark.app");
+        // 版本号目录下的真实更新器路径（v1.7.0 飞书真机取证形态）
+        let updater = app.join(
+            "Contents/Frameworks/F.framework/Versions/131.0.6778.268/Libraries/darwin_updater",
+        );
+        write_file(&updater, &macho_magic_bytes());
+
+        let targets = collect_sign_targets(&app, &["Libraries/darwin_updater".to_string()])
+            .expect("收集签名对象应成功");
+        assert!(
+            !targets.contains(&updater),
+            "后缀命中的更新器必须被排除出签名清单：{:?}",
+            targets
         );
     }
 

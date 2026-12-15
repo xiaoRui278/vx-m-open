@@ -63,6 +63,18 @@ pub(crate) fn validate(p: &AppProfile) -> Result<(), String> {
                         "macOS ElectronPatch 需要声明 updaterPaths（封堵内置更新器）".into(),
                     );
                 }
+                // updaterPaths 为组件级路径后缀匹配：纯文件名声明会误伤全树
+                // 同名文件，加载期即拒绝
+                if m.multi_instance
+                    .updater_paths
+                    .iter()
+                    .any(|p| !p.contains('/'))
+                {
+                    return Err(
+                        "macOS ElectronPatch：updaterPaths 各项需含路径分隔符「/」（后缀匹配，纯文件名会误伤全树同名文件）"
+                            .into(),
+                    );
+                }
             }
             strategy::MultiInstanceStrategy::None => {
                 return Err("macOS 不支持 None 多开".into());
@@ -323,6 +335,23 @@ mod tests {
         }
         let r = validate(&p);
         assert!(r.is_ok(), "合法 ElectronPatch 组合被拒绝：{:?}", r);
+    }
+
+    #[test]
+    fn electron_patch_rejects_updater_path_without_separator() {
+        // updaterPaths 为组件级后缀匹配：纯文件名声明会误伤全树同名文件，
+        // 加载期即拒绝（错误文案需含「需含路径分隔符」）
+        let mut p = builtin().clone();
+        if let Some(m) = p.macos.as_mut() {
+            m.multi_instance.strategy = strategy::MultiInstanceStrategy::ElectronPatch;
+            m.multi_instance.data_dir_patch = Some(schema::DataDirPatch {
+                from: "LarkShell".into(),
+                to: "LarkShe1l".into(),
+            });
+            m.multi_instance.updater_paths = vec!["darwin_updater".into()];
+        }
+        let err = validate(&p).unwrap_err();
+        assert!(err.contains("需含路径分隔符"), "实际错误：{err}");
     }
 
     #[test]
