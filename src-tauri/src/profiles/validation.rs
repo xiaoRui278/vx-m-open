@@ -39,8 +39,11 @@ pub(crate) fn validate(p: &AppProfile) -> Result<(), String> {
             strategy::MultiInstanceStrategy::Clone => {
                 if m.multi_instance.data_dir_patch.is_some()
                     || !m.multi_instance.updater_paths.is_empty()
+                    || m.multi_instance.max_instances.is_some()
                 {
-                    return Err("macOS Clone 模型不应声明 dataDirPatch/updaterPaths".into());
+                    return Err(
+                        "macOS Clone 模型不应声明 dataDirPatch/updaterPaths/maxInstances".into(),
+                    );
                 }
             }
             strategy::MultiInstanceStrategy::ElectronPatch => {
@@ -74,6 +77,16 @@ pub(crate) fn validate(p: &AppProfile) -> Result<(), String> {
                         "macOS ElectronPatch：updaterPaths 各项需含路径分隔符「/」（后缀匹配，纯文件名会误伤全树同名文件）"
                             .into(),
                     );
+                }
+                // 本地默认实例数上限：声明即须 ≥ 2（总实例数含主程序，1 = 不许有副本，
+                // 与副本模型自相矛盾）；未声明 = None（远程清单 maxInstances 优先，本地兜底）
+                if let Some(n) = m.multi_instance.max_instances {
+                    if n < 2 {
+                        return Err(
+                            "macOS ElectronPatch：maxInstances 必须 ≥ 2（总实例数上限，含主程序）"
+                                .into(),
+                        );
+                    }
                 }
             }
             strategy::MultiInstanceStrategy::None => {
@@ -310,6 +323,62 @@ mod tests {
         }
         let err = validate(&p).unwrap_err();
         assert!(err.contains("dataDirPatch"), "实际错误：{err}");
+    }
+
+    #[test]
+    fn clone_strategy_must_not_declare_max_instances() {
+        // Clone 分支半分支用例：只声明 maxInstances（微信 Clone 不声明上限）同样拒绝
+        let mut p = builtin().clone();
+        if let Some(m) = p.macos.as_mut() {
+            m.multi_instance.max_instances = Some(2);
+        }
+        let err = validate(&p).unwrap_err();
+        assert!(err.contains("maxInstances"), "实际错误：{err}");
+    }
+
+    #[test]
+    fn builtin_lark_max_instances_valid() {
+        // 内置飞书 profile：ElectronPatch + maxInstances=2 的合法正组合，
+        // 经全管线（load_profile_json 含 validate）放行
+        let p = crate::profiles::registry::get("lark").unwrap();
+        let mi = &p.macos.as_ref().unwrap().multi_instance;
+        assert_eq!(mi.strategy, strategy::MultiInstanceStrategy::ElectronPatch);
+        assert_eq!(mi.max_instances, Some(2));
+        validate(p).unwrap();
+    }
+
+    #[test]
+    fn electron_patch_rejects_max_instances_below_two() {
+        // ElectronPatch 声明 maxInstances<2 = 总实例只剩主程序，与副本模型自相矛盾
+        let mut p = builtin().clone();
+        if let Some(m) = p.macos.as_mut() {
+            m.multi_instance.strategy = strategy::MultiInstanceStrategy::ElectronPatch;
+            m.multi_instance.data_dir_patch = Some(schema::DataDirPatch {
+                from: "LarkShell".into(),
+                to: "LarkShe1l".into(),
+            });
+            m.multi_instance.updater_paths = vec!["Contents/Frameworks/darwin_updater".into()];
+            m.multi_instance.max_instances = Some(1);
+        }
+        let err = validate(&p).unwrap_err();
+        assert!(err.contains("maxInstances"), "实际错误：{err}");
+    }
+
+    #[test]
+    fn electron_patch_max_instances_two_accepted() {
+        // maxInstances=2（飞书首发口径）在合法 ElectronPatch 组合下放行
+        let mut p = builtin().clone();
+        if let Some(m) = p.macos.as_mut() {
+            m.multi_instance.strategy = strategy::MultiInstanceStrategy::ElectronPatch;
+            m.multi_instance.data_dir_patch = Some(schema::DataDirPatch {
+                from: "LarkShell".into(),
+                to: "LarkShe1l".into(),
+            });
+            m.multi_instance.updater_paths = vec!["Contents/Frameworks/darwin_updater".into()];
+            m.multi_instance.max_instances = Some(2);
+        }
+        let r = validate(&p);
+        assert!(r.is_ok(), "maxInstances=2 合法组合被拒绝：{:?}", r);
     }
 
     #[test]

@@ -65,17 +65,63 @@ impl RemoteStatus {
     }
 }
 
+/// 按平台的实例数上限（maxInstances 对象形态的值，微信下发 `{"windows": 4}`）。
+/// 键缺省 = 该平台不限；未知键在解析层直接忽略（不会出现在反序列化结果里）
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PerPlatformCaps {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macos: Option<u32>,
+}
+
+/// 清单下发的实例数上限（maxInstances 两种形态归一化）：
+/// 数字 → Uniform（统一上限，lark 现状语义）；对象 → PerPlatform（按平台上限）。
+/// serde untagged 同时兼容旧缓存文件（数字）与新对象形态
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum InstanceCap {
+    /// 统一上限：所有平台同一数值
+    Uniform(u32),
+    /// 按平台上限：键缺省 = 该平台不限
+    PerPlatform(PerPlatformCaps),
+}
+
+impl InstanceCap {
+    /// 指定平台（true = Windows / false = 非 Windows）的实例上限；未限制 = None
+    pub fn for_platform(&self, windows: bool) -> Option<u32> {
+        match self {
+            InstanceCap::Uniform(n) => Some(*n),
+            InstanceCap::PerPlatform(p) => {
+                if windows {
+                    p.windows
+                } else {
+                    p.macos
+                }
+            }
+        }
+    }
+
+    /// 当前编译目标平台的实例上限。客户端只在当前平台执行操作，
+    /// 平台口径与 supports_current_platform 同源（cfg!(target_os)）
+    pub fn for_current_platform(&self) -> Option<u32> {
+        self.for_platform(cfg!(target_os = "windows"))
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileRemoteStatus {
     pub status: RemoteStatus,
     pub message: Option<LocalizedMessage>,
-    /// 清单下发的实例数上限（主程序 + 副本总数），仅 ElectronPatch 类应用下发。
-    /// 条目级可选字段：缺失/非数字/越界（0 或超 u32）→ None（不限）；
+    /// 清单下发的实例数上限，两种形态（手工解析，schemaVersion 保持 2）：
+    /// 数字 = 统一上限（lark）；对象 = 按平台上限（微信 `{"windows": 4}`，macOS 键缺省 = 不限）。
+    /// 缺失/其他类型/数字坏值/对象全坏 → None（不限）；
     /// `default` 兼容旧缓存文件（该字段缺失），`skip_serializing_if` 保持
     /// 未下发时缓存与快照输出与 v1.7 前完全一致（微信路径零变化）
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_instances: Option<u32>,
+    pub max_instances: Option<InstanceCap>,
 }
 
 const SUPPORTED_SCHEMA_VERSION: u64 = 2;
@@ -123,13 +169,10 @@ pub fn parse_manifest(
         if !min_app.is_empty() && strict_semver_cmp(min_app, "0.0.0").is_none() {
             continue;
         }
-        // maxInstances：可选下发的实例数上限（主程序 + 副本总数）。
-        // 缺失/非数字/0/超 u32 → None（不限），条目仍有效；语义见 ProfileRemoteStatus 注释
-        let max_instances = entry
-            .get("maxInstances")
-            .and_then(|v| v.as_u64())
-            .and_then(|v| u32::try_from(v).ok())
-            .filter(|n| *n >= 1);
+        // maxInstances：可选下发的实例数上限，两形态（语义见 ProfileRemoteStatus 注释）。
+        // 数字 ≥ 1 → Uniform；对象 → 逐平台键取 u64（≥1 过滤、未知键忽略）；
+        // 缺失/其他类型/数字坏值/对象全坏 → None（不限），条目仍有效
+        let max_instances = entry.get("maxInstances").and_then(parse_instance_cap);
         out.insert(
             id.clone(),
             ProfileRemoteStatus {
@@ -140,6 +183,32 @@ pub fn parse_manifest(
         );
     }
     Some(out)
+}
+
+/// maxInstances 两形态解析：数字（统一上限）或对象（按平台键 windows/macos）。
+/// 值口径与数字形态一致：≥1 且不超 u32，坏值记 None；对象全部键坏/缺 → 整体 None
+fn parse_instance_cap(v: &serde_json::Value) -> Option<InstanceCap> {
+    if let Some(n) = v.as_u64() {
+        return u32::try_from(n)
+            .ok()
+            .filter(|n| *n >= 1)
+            .map(InstanceCap::Uniform);
+    }
+    let obj = v.as_object()?;
+    let parse_key = |key: &str| -> Option<u32> {
+        obj.get(key)?
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n >= 1)
+    };
+    let caps = PerPlatformCaps {
+        windows: parse_key("windows"),
+        macos: parse_key("macos"),
+    };
+    if caps.windows.is_none() && caps.macos.is_none() {
+        return None;
+    }
+    Some(InstanceCap::PerPlatform(caps))
 }
 
 /// 极简 RFC3339 → Unix 秒（仅支持 Z 结尾的 UTC；解析失败返回 None）
@@ -386,10 +455,13 @@ pub enum GateAction {
     Manage,
 }
 
-/// 该 profile 的清单下发实例数上限；无缓存/无条目/未下发 = None（不限）。
+/// 该 profile 的清单下发实例数上限（当前编译目标平台口径：数字形态全平台同值，
+/// 对象形态取本平台键，键缺省 = 不限）；无缓存/无条目/未下发/该平台未限制 = None。
 /// 与 gate 同源（进程内状态缓存，从未成功拉取时为 None 放行）
 pub fn max_instances_for(profile_id: &str) -> Option<u32> {
-    cached_statuses()?.statuses.get(profile_id)?.max_instances
+    let cache = cached_statuses()?;
+    let cap = cache.statuses.get(profile_id)?.max_instances.as_ref()?;
+    cap.for_current_platform()
 }
 
 /// 后端门控：broken 拒 Create、disabled 全拒；状态未知（从未成功拉取）放行。
@@ -450,7 +522,7 @@ mod tests {
         assert!(verify_manifest(TEST2_PUBKEY_B64, MANIFEST_BYTES, SIG_TEXT).is_err());
     }
 
-    use super::{parse_manifest, strict_semver_cmp};
+    use super::{parse_manifest, strict_semver_cmp, InstanceCap, PerPlatformCaps};
 
     fn base_ok() -> serde_json::Value {
         serde_json::json!({
@@ -504,11 +576,11 @@ mod tests {
 
     #[test]
     fn parse_optional_max_instances() {
-        // 合法值：数字 ≥ 1 → 原样带出
+        // 合法值：数字 ≥ 1 → Uniform 原样带出（lark 现状语义零变化）
         let mut v = base_ok();
         v["profiles"]["lark"] = serde_json::json!({"status": "ok", "maxInstances": 2});
         let out = parse_manifest(&v).unwrap();
-        assert_eq!(out["lark"].max_instances, Some(2));
+        assert_eq!(out["lark"].max_instances, Some(InstanceCap::Uniform(2)));
 
         // 非数字 / 0 / 超出 u32 → None（条目仍有效，不整条丢弃）
         let mut v = base_ok();
@@ -525,9 +597,85 @@ mod tests {
             "坏 maxInstances 只归一化字段，不整条丢弃"
         );
 
-        // 缺失 → None（微信既有条目零变化）
+        // 缺失 → None（v1.7 前微信既有条目零变化）
         let out = parse_manifest(&base_ok()).unwrap();
         assert_eq!(out["wechat"].max_instances, None);
+    }
+
+    #[test]
+    fn parse_max_instances_object_form() {
+        // 对象形态：仅 windows 键（微信下发形态），macos 缺省 = macOS 不限
+        let mut v = base_ok();
+        v["profiles"]["wechat"] =
+            serde_json::json!({"status": "ok", "maxInstances": {"windows": 4}});
+        let cap = parse_manifest(&v).unwrap()["wechat"]
+            .max_instances
+            .clone()
+            .unwrap();
+        assert_eq!(
+            cap,
+            InstanceCap::PerPlatform(PerPlatformCaps {
+                windows: Some(4),
+                macos: None
+            })
+        );
+        assert_eq!(cap.for_platform(true), Some(4), "Windows 取 windows 键");
+        assert_eq!(cap.for_platform(false), None, "macOS 键缺省 = 不限");
+
+        // 双键并存；对象值同样受 ≥1 与 u32 越界过滤
+        let mut v = base_ok();
+        v["profiles"]["wechat"] = serde_json::json!({
+            "status": "ok",
+            "maxInstances": {"windows": 4, "macos": 99}
+        });
+        let cap = parse_manifest(&v).unwrap()["wechat"]
+            .max_instances
+            .clone()
+            .unwrap();
+        assert_eq!(cap.for_platform(true), Some(4));
+        assert_eq!(cap.for_platform(false), Some(99));
+
+        // 未知键忽略；坏值（非数字/0/越界）归 None；全坏 → 整体 None（不限）
+        for bad in [
+            serde_json::json!({"linux": 3}),
+            serde_json::json!({}),
+            serde_json::json!({"windows": "four"}),
+            serde_json::json!({"windows": 0}),
+            serde_json::json!({"windows": 5000000000u64}),
+        ] {
+            let mut v = base_ok();
+            v["profiles"]["wechat"] = serde_json::json!({"status": "ok", "maxInstances": bad});
+            let out = parse_manifest(&v).unwrap();
+            assert_eq!(out["wechat"].max_instances, None, "bad={bad}");
+            assert_eq!(out["wechat"].status, RemoteStatus::Ok, "坏对象不整条丢弃");
+        }
+
+        // 其他顶层类型（字符串/数组/布尔）→ None
+        for bad in [
+            serde_json::json!("two"),
+            serde_json::json!([4]),
+            serde_json::json!(true),
+        ] {
+            let mut v = base_ok();
+            v["profiles"]["wechat"] = serde_json::json!({"status": "ok", "maxInstances": bad});
+            assert_eq!(parse_manifest(&v).unwrap()["wechat"].max_instances, None);
+        }
+    }
+
+    #[test]
+    fn instance_cap_platform_resolution() {
+        // Uniform：两平台同值（lark 数字形态语义）
+        let cap = InstanceCap::Uniform(2);
+        assert_eq!(cap.for_platform(true), Some(2));
+        assert_eq!(cap.for_platform(false), Some(2));
+
+        // PerPlatform：各取各键，缺键 = None
+        let cap = InstanceCap::PerPlatform(PerPlatformCaps {
+            windows: Some(4),
+            macos: None,
+        });
+        assert_eq!(cap.for_platform(true), Some(4));
+        assert_eq!(cap.for_platform(false), None);
     }
 
     #[test]
@@ -535,13 +683,23 @@ mod tests {
         let file = temp_cache("maxinst");
         let mut v = base_ok();
         v["profiles"]["lark"] = serde_json::json!({"status": "ok", "maxInstances": 2});
+        // 微信对象形态随缓存往返
+        v["profiles"]["wechat"] =
+            serde_json::json!({"status": "ok", "maxInstances": {"windows": 4}});
         let statuses = parse_manifest(&v).unwrap();
         write_cache_file(&file, 1764800000, &statuses).unwrap();
         let loaded = load_cache_file(&file).unwrap();
-        assert_eq!(loaded.statuses["lark"].max_instances, Some(2));
         assert_eq!(
-            loaded.statuses["wechat"].max_instances, None,
-            "未下发字段序列化省略、反序列化回 None"
+            loaded.statuses["lark"].max_instances,
+            Some(InstanceCap::Uniform(2))
+        );
+        assert_eq!(
+            loaded.statuses["wechat"].max_instances,
+            Some(InstanceCap::PerPlatform(PerPlatformCaps {
+                windows: Some(4),
+                macos: None
+            })),
+            "对象形态随缓存往返保持按平台键（旧缓存数字形态经 untagged 同样兼容）"
         );
     }
 

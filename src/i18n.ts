@@ -82,6 +82,7 @@ const messages = {
     createHint:
       "克隆主程序并重签名，生成独立数据目录的副本，创建后可在启动台 / Dock 直接看到此名字",
     instanceCapHint: "{name} 最多支持 {max} 个实例同时在线（主程序 + {copies} 个副本），暂不支持更多",
+    wechatCapHint: "Windows 微信单设备最多同时登录 {max} 个账号（微信限制）",
     createPlaceholder: "输入名字，如：工作号",
     renameTitle: "重命名「{name}」",
     renameHint: "名字会同步显示在 Finder / 启动台 / Dock，账号数据不受影响",
@@ -256,6 +257,7 @@ const messages = {
     createHint:
       "Clones the main app and re-signs it into an isolated copy. The name appears in Launchpad / Dock.",
     instanceCapHint: "{name} supports at most {max} concurrent instances (main app + {copies} {unit}); more are not supported yet",
+    wechatCapHint: "Windows WeChat allows at most {max} accounts signed in on this device (WeChat limitation)",
     createPlaceholder: "Enter a name, e.g. Work",
     renameTitle: "Rename \"{name}\"",
     renameHint: "The name shows in Finder / Launchpad / Dock; account data is not affected",

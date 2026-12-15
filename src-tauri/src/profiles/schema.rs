@@ -73,6 +73,10 @@ pub struct MacMultiInstance {
     /// 仅 ElectronPatch 策略使用：副本内需封堵的更新器相对路径
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub updater_paths: Vec<String>,
+    /// 本地默认实例数上限（总实例数含主程序）；远程清单 maxInstances 存在时优先。
+    /// 仅 ElectronPatch 类策略消费；微信 Clone 不声明。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_instances: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

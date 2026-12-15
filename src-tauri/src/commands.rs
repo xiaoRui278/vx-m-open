@@ -90,6 +90,9 @@ pub struct ProfileSummary {
     pub name_en: String,
     pub capabilities: crate::profiles::schema::Capabilities,
     pub available_on_current_platform: bool,
+    /// 生效的实例数上限（总实例数含主程序）：远程清单值优先、本地 profile 默认兜底；
+    /// None = 不限（微信路径零变化）。与 generate_copy 的后端强制同源同一解析函数
+    pub max_instances: Option<u32>,
 }
 
 /// 全部内置 profile 概要（顺序 = registry::all 的确定性顺序，wechat 恒首）。
@@ -107,11 +110,34 @@ pub async fn list_profiles() -> Result<Vec<ProfileSummary>, String> {
                 capabilities: p.capabilities,
                 // 可用性唯一口径 = 引擎 require 的同构判定
                 available_on_current_platform: provider::supports_current_platform(p),
+                max_instances: effective_max_instances(p),
             })
             .collect::<Vec<_>>();
         Ok(summaries)
     })
     .await
+}
+
+/// Windows 运行实例总数统计（LaunchTarget.instanceCount 口径，与前端展示同源）。
+/// windows.rs merge_targets 语义：主程序卡 instanceCount = 全部存活微信主进程数
+/// （scan_live_wechat 全量，含槽位绑定与未关联进程）；槽位/未关联卡各计 1，
+/// 其总和 = 主卡计数——全量求和会双计，故取主卡计数，无主卡（未安装返回空表）
+/// 时回退非主卡之和。纯函数便于单测。
+fn windows_running_instances(targets: &[LaunchTarget]) -> u32 {
+    match targets.iter().find(|t| t.is_main) {
+        Some(main) => main.instance_count,
+        None => targets
+            .iter()
+            .filter(|t| !t.is_main)
+            .map(|t| t.instance_count)
+            .sum(),
+    }
+}
+
+/// 运行实例数是否已达清单上限（Windows 微信启动前检查：运行数 ≥ max 即拒绝再启动）。
+/// None = 未下发/该平台未限制（不限）。纯函数便于单测。
+fn running_at_cap(running: u32, max_instances: Option<u32>) -> bool {
+    matches!(max_instances, Some(max) if running >= max)
 }
 
 #[tauri::command]
@@ -122,9 +148,35 @@ pub async fn launch_instance(
     slot_id: Option<String>,
     name: Option<String>,
 ) -> Result<(), String> {
-    ensure_profile(&profile_id)?;
+    let profile = ensure_profile(&profile_id)?;
     // 启动新窗口属新建类操作：broken/disabled 后端强制拒绝
     remote::gate(&profile_id, GateAction::Create)?;
+    // Windows 实例数上限（manifest maxInstances 对象形态按平台下发）：本体多开模型
+    // 在 spawn 前统计运行实例数，达限拒绝（微信 4.1.7.33+ 限单设备 4 账号，微信版本
+    // 限制非工具限制）。平台口径 = cfg!(target_os)（同 supports_current_platform）：
+    // macOS 构建恒不检查（微信 macOS 无此限制）；对象形态缺 macos 键亦归 None；
+    // 未声明 Windows 平台的 profile（lark）与未下发字段均零变化
+    if cfg!(target_os = "windows") && profile.windows.is_some() {
+        if let Some(max) = remote::max_instances_for(&profile_id) {
+            let cap_profile_id = profile_id.clone();
+            let running = run_blocking(move || {
+                // 别名/槽位不影响主卡 instanceCount（= 存活主进程全量计数），
+                // 统计用空快照即可，避免无谓的配置读取
+                let targets = provider::launch_targets(
+                    &cap_profile_id,
+                    None,
+                    &crate::platform::SlotSnapshot::default(),
+                )?;
+                Ok(windows_running_instances(&targets))
+            })
+            .await?;
+            if running_at_cap(running, Some(max)) {
+                return Err(format!(
+                    "Windows 微信单设备最多同时登录 {max} 个账号（微信版本限制，非工具限制）"
+                ));
+            }
+        }
+    }
     let config_profile_id = profile_id.clone();
     let identity = run_blocking(move || provider::launch(&profile_id, &path)).await?;
     let Some(identity) = identity else {
@@ -185,6 +237,27 @@ fn copies_at_cap(existing_copies: usize, max_instances: Option<u32>) -> bool {
     }
 }
 
+/// 生效实例上限的统一解析：远程清单 maxInstances 优先（远程调配语义不变），
+/// 本地 profile 默认值兜底（离线/从未同步清单场景，防用户误以为 BUG），
+/// 两者皆无 = None 不限（微信 Clone 场景）。generate_copy 的后端强制与
+/// ProfileSummary 的前端提示同源消费本函数，保证两端口径一致。
+fn effective_max_instances(profile: &profiles::AppProfile) -> Option<u32> {
+    effective_max_instances_with(remote::max_instances_for(&profile.id), profile)
+}
+
+/// 纯函数形态（远程值由调用方注入），便于 remote/local/None 三档优先级单测
+fn effective_max_instances_with(
+    remote_max: Option<u32>,
+    profile: &profiles::AppProfile,
+) -> Option<u32> {
+    remote_max.or_else(|| {
+        profile
+            .macos
+            .as_ref()
+            .and_then(|m| m.multi_instance.max_instances)
+    })
+}
+
 #[tauri::command]
 pub async fn generate_copy(app: AppHandle, profile_id: String, name: String) -> Result<(), String> {
     let profile = ensure_profile(&profile_id)?;
@@ -193,13 +266,13 @@ pub async fn generate_copy(app: AppHandle, profile_id: String, name: String) -> 
     // 分步进度：克隆/改 Bundle ID/重签名 各完成一步即 emit，
     // 前端监听 copy-progress 事件逐步点亮步骤与推进进度条
     run_blocking(move || {
-        // 实例数上限（manifest maxInstances 下发）：仅 ElectronPatch（飞书类副本模型）强制。
-        // 微信 Clone 策略 / 未下发字段 → None 不限，行为零变化；判定放阻塞段内做
-        // （launch_targets 是磁盘扫描），且 alias/slots 仅在需要检查时才读取
+        // 实例数上限：仅 ElectronPatch（飞书类副本模型）强制。上限口径 = effective_max_instances
+        // （远程清单值优先、lark.json 本地默认兜底、两者皆无 None 不限——微信 Clone 零变化）；
+        // 判定放阻塞段内做（launch_targets 是磁盘扫描），且 alias/slots 仅在需要检查时才读取
         let is_patch = profile.macos.as_ref().map(|m| m.multi_instance.strategy)
             == Some(profiles::strategy::MultiInstanceStrategy::ElectronPatch);
         if is_patch {
-            if let Some(max) = remote::max_instances_for(&profile_id) {
+            if let Some(max) = effective_max_instances(profile) {
                 let alias = config::main_alias(&app, &profile_id).ok().flatten();
                 let slots = config::slot_snapshot(&app, &profile_id)?;
                 let existing = provider::launch_targets(&profile_id, alias.as_deref(), &slots)?
@@ -353,7 +426,76 @@ pub async fn open_url(url: String) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{copies_at_cap, validate_external_url};
+    use super::{
+        copies_at_cap, effective_max_instances_with, running_at_cap, validate_external_url,
+        windows_running_instances,
+    };
+    use crate::platform::LaunchTarget;
+
+    fn target(is_main: bool, instance_count: u32) -> LaunchTarget {
+        LaunchTarget {
+            path: String::new(),
+            app_name: String::new(),
+            label: String::new(),
+            version: None,
+            is_main,
+            running: false,
+            pid: None,
+            started_at: None,
+            outdated: false,
+            instance_count,
+            profile_id: String::new(),
+            slot_id: None,
+            slot_number: None,
+        }
+    }
+
+    #[test]
+    fn windows_running_instances_uses_main_count() {
+        // merge_targets 口径：主卡 instanceCount = 存活主进程全量（含槽位绑定与
+        // 未关联）；槽位/未关联卡各计 1——全量求和会双计（3+1+1=6），必须取主卡
+        let targets = vec![target(true, 3), target(false, 1), target(false, 1)];
+        assert_eq!(windows_running_instances(&targets), 3);
+
+        // 0 个运行实例：主卡计数 0（slot 行 running=false 计 0）
+        let targets = vec![target(true, 0), target(false, 0)];
+        assert_eq!(windows_running_instances(&targets), 0);
+
+        // 无主卡（未安装返回空表）→ 回退非主卡之和
+        assert_eq!(windows_running_instances(&[]), 0);
+        let targets = vec![target(false, 2), target(false, 1)];
+        assert_eq!(windows_running_instances(&targets), 3);
+    }
+
+    #[test]
+    fn running_at_cap_matrix() {
+        // 未下发/该平台未限制：永不拦截（微信 macOS / v1.7 前行为零变化）
+        assert!(!running_at_cap(0, None));
+        assert!(!running_at_cap(9, None));
+
+        // max=4（微信 Windows 下发口径）：3 个运行中未达限，4 个即达限
+        assert!(!running_at_cap(3, Some(4)));
+        assert!(running_at_cap(4, Some(4)));
+        assert!(running_at_cap(5, Some(4)));
+
+        // 边界：max=1 时 0 个运行实例可启动首个、1 个运行即达限
+        assert!(!running_at_cap(0, Some(1)));
+        assert!(running_at_cap(1, Some(1)));
+    }
+
+    #[test]
+    fn effective_max_instances_priority() {
+        // remote 有 → remote 优先覆盖本地默认（远程调配语义不变）
+        let lark = crate::profiles::registry::get("lark").unwrap();
+        assert_eq!(effective_max_instances_with(Some(5), lark), Some(5));
+
+        // remote 无 → lark.json 本地默认兜底（离线/从未同步清单场景）
+        assert_eq!(effective_max_instances_with(None, lark), Some(2));
+
+        // 都无 → None 不限（微信 Clone 不声明 maxInstances，零变化）
+        let wechat = crate::profiles::registry::get("wechat").unwrap();
+        assert_eq!(effective_max_instances_with(None, wechat), None);
+    }
 
     #[test]
     fn copies_at_cap_matrix() {

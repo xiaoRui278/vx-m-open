@@ -20,6 +20,7 @@
       "updaterPaths": ["Libraries/darwin_updater"],
       "bundleIdPattern": "com.electron.lark{n}",
       "bundleIdStartAt": 2,
+      "maxInstances": 2,
       "displayNameKeys": ["CFBundleName", "CFBundleDisplayName"],
       "sign": "adhoc"
     },

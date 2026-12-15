@@ -148,6 +148,8 @@ const MOCK_PROFILES: ProfileSummary[] = [
     capabilities: { canCreate: true, canDelete: true, canRebuild: true, canGroup: false },
     // lark 仅声明 macOS 平台（编译期事实）；预览加 ?win 即为 false 走查不支持态
     availableOnCurrentPlatform: !isWindows,
+    // 与 lark.json 内置本地默认一致（离线/未同步清单时前端达限提示的兜底口径）
+    maxInstances: 2,
   },
 ];
 

@@ -5,6 +5,7 @@ import { installUpdate, updaterAvailable } from "../updater";
 import { locale, t } from "../i18n";
 import type { LaunchTarget, ProfileCapabilities, ProfileSummary, ProfileTargets, RemoteProfileStatus, WeChatInfo } from "../types";
 import { inTauri } from "../api";
+import { isWindows } from "../platform";
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let manifestTimer: ReturnType<typeof setInterval> | null = null;
@@ -69,9 +70,17 @@ export const useAppStore = defineStore("app", {
     activeStatus(state): RemoteProfileStatus {
       return state.profileStatus[state.activeProfileId] ?? { status: "ok", message: null };
     },
-    /** 激活 profile 的实例数上限（manifest maxInstances 下发）；未下发 = null（不限） */
+    /** 激活 profile 在当前平台的实例数上限（manifest maxInstances 两形态归一）：
+     *  数字 = 全平台统一上限（lark）；对象 = 按当前平台取键，键缺省 = 该平台不限
+     *  （微信 {"windows":4} → Windows 4 / macOS null）；远程条目未下发时回退
+     *  ProfileSummary.maxInstances 本地默认（lark.json，离线/从未同步清单场景，
+     *  与后端 effective_max_instances 同口径）；两者皆无 = null（不限） */
     activeMaxInstances(state): number | null {
-      return state.profileStatus[state.activeProfileId]?.maxInstances ?? null;
+      const raw = state.profileStatus[state.activeProfileId]?.maxInstances;
+      // 注意：对象形态缺当前平台键 = 远程明确「不限该平台」，不回退本地默认（远程语义优先）
+      if (typeof raw === "number") return raw;
+      if (raw !== undefined) return (isWindows ? raw.windows : raw.macos) ?? null;
+      return this.activeProfile?.maxInstances ?? null;
     },
     /** 当前 Profile 的能力开关；未取到（首次加载前/失败）视为全关，按钮按门控规则隐藏 */
     caps(state): ProfileCapabilities {
@@ -282,7 +291,7 @@ export const useAppStore = defineStore("app", {
         const mock = localStorage.getItem("vxmoMockManifest");
         if (!mock) return;
         try {
-          const raw = JSON.parse(mock) as { profiles?: Record<string, { status?: string; message?: RemoteProfileStatus["message"]; maxInstances?: number }> };
+          const raw = JSON.parse(mock) as { profiles?: Record<string, { status?: string; message?: RemoteProfileStatus["message"]; maxInstances?: RemoteProfileStatus["maxInstances"] }> };
           const out: Record<string, RemoteProfileStatus> = {};
           for (const [id, e] of Object.entries(raw.profiles ?? {})) {
             const status = MANIFEST_STATUSES.includes(e.status as string)
@@ -292,7 +301,7 @@ export const useAppStore = defineStore("app", {
             out[id] = {
               status,
               message: e.message ?? null,
-              maxInstances: typeof e.maxInstances === "number" ? e.maxInstances : undefined,
+              maxInstances: normalizeMaxInstances(e.maxInstances),
             };
           }
           this.profileStatus = out;
@@ -342,6 +351,22 @@ export const useAppStore = defineStore("app", {
     },
   },
 });
+
+/** mock 清单 maxInstances 归一化（与后端 parse_instance_cap 同口径）：
+ *  数字 ≥ 1 → 原样；对象 → 仅收 windows/macos 键（值 ≥ 1），全坏/缺失 → undefined */
+function normalizeMaxInstances(v: unknown): RemoteProfileStatus["maxInstances"] {
+  if (typeof v === "number" && Number.isFinite(v) && v >= 1) return Math.floor(v);
+  if (v !== null && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    const cap = (n: unknown): number | undefined =>
+      typeof n === "number" && Number.isFinite(n) && n >= 1 ? Math.floor(n) : undefined;
+    const windows = cap(o.windows);
+    const macos = cap(o.macos);
+    if (windows === undefined && macos === undefined) return undefined;
+    return { ...(windows !== undefined && { windows }), ...(macos !== undefined && { macos }) };
+  }
+  return undefined;
+}
 
 /** fetch JSON + 超时中断（含响应体读取；AbortSignal.timeout 在 macOS 11 的 WKWebView 不可用，手动实现） */
 async function fetchJsonWithTimeout(url: string, init: RequestInit, ms: number): Promise<unknown> {

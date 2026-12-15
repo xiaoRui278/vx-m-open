@@ -22,9 +22,10 @@ const createBlocked = computed(() => ["broken", "disabled"].includes(remoteStatu
 const opsBlocked = computed(() => remoteStatus.value.status === "disabled");
 // 组合门控：门控规则 = Task 2 审查定案（能力开关 && 远程状态门控，平台 template 差异保留在各 v-if 原有前提里）；computed 收口 = Task 8 审查
 const canShowCreate = computed(() => !createBlocked.value && store.caps.canCreate);
-// 实例数上限（manifest maxInstances 下发，Task 9）：仅 ElectronPatch 类 profile（判定口径与
-// copySteps 进度标签一致：activeProfileId === "lark"）；副本数 ≥ max-1 → 禁新建 + 提示。
-// 前端禁用只是 UX，后端 generate_copy 同口径强制（双保险）；未下发字段（微信）恒 false 零变化
+// 实例数上限（清单 maxInstances 优先、lark.json 本地默认兜底，Task 9 + 本地默认修订）：
+// 仅 ElectronPatch 类 profile（判定口径与 copySteps 进度标签一致：activeProfileId === "lark"）；
+// 副本数 ≥ max-1 → 禁新建 + 提示。前端禁用只是 UX，后端 generate_copy 同口径强制（双保险）；
+// 离线/从未同步清单也能达限（本地默认生效）；微信（远程/本地均未声明）恒 false 零变化
 const createCapReached = computed(() => {
   if (store.activeProfileId !== "lark") return false;
   const max = store.activeMaxInstances;
@@ -401,6 +402,22 @@ const outdatedCount = computed(
 const mainTarget = computed(() => store.targets.find((x: LaunchTarget) => x.isMain));
 const winInstances = computed(() => store.targets.filter((x: LaunchTarget) => !x.isMain));
 
+// Windows 微信实例数上限（manifest maxInstances 对象形态 {"windows":4}，Task 10）：
+// 主程序卡 instanceCount = 当前运行实例总数（windows.rs merge_targets：主卡计数含
+// 槽位绑定与未关联进程，非主卡各计 1）；运行数 ≥ max → 禁用「启动新实例」+ 提示条。
+// 前端禁用只是 UX，后端 launch_instance 启动前同口径强制（双保险）；macOS 无此限制
+// （activeMaxInstances 对象形态缺 macos 键 = null）恒 false 零变化
+const winRunningCount = computed(() => mainTarget.value?.instanceCount ?? 0);
+const winCapReached = computed(() => {
+  if (!isWindows || store.activeProfileId !== "wechat") return false;
+  const max = store.activeMaxInstances;
+  if (max === null) return false;
+  return winRunningCount.value >= max;
+});
+const wechatCapHint = computed(() =>
+  winCapReached.value ? t("wechatCapHint", { max: store.activeMaxInstances ?? 0 }) : "",
+);
+
 const startTime = (sec: number | null) =>
   sec
     ? new Date(sec * 1000).toLocaleTimeString(localeTimeTag(), {
@@ -494,10 +511,10 @@ const activeSupported = computed(() => store.activeSupported);
       </button>
     </div>
 
-    <!-- 实例数达限提示（manifest maxInstances；仅 macOS 副本模型可达限） -->
-    <div v-if="capHint" class="notice-strip" data-kind="warn">
+    <!-- 实例数达限提示（manifest maxInstances；仅 macOS 副本模型 / Windows 微信可达限） -->
+    <div v-if="capHint || wechatCapHint" class="notice-strip" data-kind="warn">
       <span aria-hidden="true" v-html="icons.warn"></span>
-      <span class="head-fill">{{ capHint }}</span>
+      <span class="head-fill">{{ capHint || wechatCapHint }}</span>
     </div>
 
     <div v-if="store.busy && store.busyText && store.updateProgress === null" class="busy-line">
@@ -593,7 +610,7 @@ const activeSupported = computed(() => store.activeSupported);
           </div>
         </div>
         <div class="actions">
-          <button v-if="canShowCreate" class="btn primary lg" :disabled="store.busy || anyDialogOpen" @click="openLaunchNew">
+          <button v-if="canShowCreate" class="btn primary lg" :disabled="store.busy || anyDialogOpen || winCapReached" @click="openLaunchNew">
             <span v-if="store.busy" class="spinner"></span>
             <span v-else aria-hidden="true" v-html="icons.play"></span>
             {{ store.busy ? t("launching") : t("launchNew") }}
@@ -657,7 +674,7 @@ const activeSupported = computed(() => store.activeSupported);
         <img class="empty-logo" :src="logo" alt="">
         <div class="empty-title">{{ t("winEmptyTitle") }}</div>
         <p class="empty-sub">{{ t("winEmptySub") }}</p>
-        <button v-if="canShowCreate" class="btn primary" :disabled="store.busy || anyDialogOpen" @click="openLaunchNew">
+        <button v-if="canShowCreate" class="btn primary" :disabled="store.busy || anyDialogOpen || winCapReached" @click="openLaunchNew">
           {{ t("launchNew") }}
         </button>
       </div>

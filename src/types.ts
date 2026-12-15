@@ -54,6 +54,9 @@ export interface ProfileSummary {
   capabilities: ProfileCapabilities;
   /** 是否声明当前平台；false = 不支持态（UI 显示引导，不发起实例数据请求） */
   availableOnCurrentPlatform: boolean;
+  /** 生效的实例数上限（总实例数含主程序）：远程清单值优先、本地 profile 默认兜底
+   *  （离线/从未同步清单场景）；后端 effective 解析，null = 不限（微信路径零变化） */
+  maxInstances?: number | null;
 }
 
 /** 远程兼容清单中单个 profile 的状态（v1.3，与 manifest 字段对齐） */
@@ -65,12 +68,19 @@ export interface RemoteLocalizedMessage {
   en: string;
 }
 
+/** 按平台的实例数上限（manifest maxInstances 对象形态）；键缺省 = 该平台不限 */
+export interface PerPlatformMaxInstances {
+  windows?: number;
+  macos?: number;
+}
+
 /** 归一化后的 profile 远程状态；无清单/解析失败/条目不适用 = ok */
 export interface RemoteProfileStatus {
   status: RemoteProfileStatusLevel;
   message: RemoteLocalizedMessage | null;
-  /** 清单下发的实例数上限（主程序 + 副本总数）；未下发 = undefined（不限，微信路径零变化） */
-  maxInstances?: number;
+  /** 清单下发的实例数上限：数字 = 全平台统一（lark）；对象 = 按平台（微信 {"windows":4}）；
+   *  未下发 = undefined（不限，微信 macOS 路径零变化） */
+  maxInstances?: number | PerPlatformMaxInstances;
 }
 
 /** 后端验签后的远程兼容状态快照（v1.5） */
