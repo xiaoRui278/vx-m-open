@@ -69,6 +69,8 @@ export interface RemoteLocalizedMessage {
 export interface RemoteProfileStatus {
   status: RemoteProfileStatusLevel;
   message: RemoteLocalizedMessage | null;
+  /** 清单下发的实例数上限（主程序 + 副本总数）；未下发 = undefined（不限，微信路径零变化） */
+  maxInstances?: number;
 }
 
 /** 后端验签后的远程兼容状态快照（v1.5） */

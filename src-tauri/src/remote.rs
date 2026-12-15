@@ -70,6 +70,12 @@ impl RemoteStatus {
 pub struct ProfileRemoteStatus {
     pub status: RemoteStatus,
     pub message: Option<LocalizedMessage>,
+    /// 清单下发的实例数上限（主程序 + 副本总数），仅 ElectronPatch 类应用下发。
+    /// 条目级可选字段：缺失/非数字/越界（0 或超 u32）→ None（不限）；
+    /// `default` 兼容旧缓存文件（该字段缺失），`skip_serializing_if` 保持
+    /// 未下发时缓存与快照输出与 v1.7 前完全一致（微信路径零变化）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_instances: Option<u32>,
 }
 
 const SUPPORTED_SCHEMA_VERSION: u64 = 2;
@@ -117,7 +123,21 @@ pub fn parse_manifest(
         if !min_app.is_empty() && strict_semver_cmp(min_app, "0.0.0").is_none() {
             continue;
         }
-        out.insert(id.clone(), ProfileRemoteStatus { status, message });
+        // maxInstances：可选下发的实例数上限（主程序 + 副本总数）。
+        // 缺失/非数字/0/超 u32 → None（不限），条目仍有效；语义见 ProfileRemoteStatus 注释
+        let max_instances = entry
+            .get("maxInstances")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|n| *n >= 1);
+        out.insert(
+            id.clone(),
+            ProfileRemoteStatus {
+                status,
+                message,
+                max_instances,
+            },
+        );
     }
     Some(out)
 }
@@ -366,6 +386,12 @@ pub enum GateAction {
     Manage,
 }
 
+/// 该 profile 的清单下发实例数上限；无缓存/无条目/未下发 = None（不限）。
+/// 与 gate 同源（进程内状态缓存，从未成功拉取时为 None 放行）
+pub fn max_instances_for(profile_id: &str) -> Option<u32> {
+    cached_statuses()?.statuses.get(profile_id)?.max_instances
+}
+
 /// 后端门控：broken 拒 Create、disabled 全拒；状态未知（从未成功拉取）放行。
 /// 错误文案为通用兜底；清单 message 的展示由前端横幅承担。
 pub fn gate(profile: &str, action: GateAction) -> Result<(), String> {
@@ -477,6 +503,49 @@ mod tests {
     }
 
     #[test]
+    fn parse_optional_max_instances() {
+        // 合法值：数字 ≥ 1 → 原样带出
+        let mut v = base_ok();
+        v["profiles"]["lark"] = serde_json::json!({"status": "ok", "maxInstances": 2});
+        let out = parse_manifest(&v).unwrap();
+        assert_eq!(out["lark"].max_instances, Some(2));
+
+        // 非数字 / 0 / 超出 u32 → None（条目仍有效，不整条丢弃）
+        let mut v = base_ok();
+        v["profiles"]["lark"] = serde_json::json!({ "status": "ok", "maxInstances": "two" });
+        assert_eq!(parse_manifest(&v).unwrap()["lark"].max_instances, None);
+        v["profiles"]["lark"] = serde_json::json!({ "status": "ok", "maxInstances": 0 });
+        assert_eq!(parse_manifest(&v).unwrap()["lark"].max_instances, None);
+        v["profiles"]["lark"] =
+            serde_json::json!({ "status": "ok", "maxInstances": 5000000000u64 });
+        assert_eq!(parse_manifest(&v).unwrap()["lark"].max_instances, None);
+        assert_eq!(
+            parse_manifest(&v).unwrap()["lark"].status,
+            RemoteStatus::Ok,
+            "坏 maxInstances 只归一化字段，不整条丢弃"
+        );
+
+        // 缺失 → None（微信既有条目零变化）
+        let out = parse_manifest(&base_ok()).unwrap();
+        assert_eq!(out["wechat"].max_instances, None);
+    }
+
+    #[test]
+    fn cache_round_trip_keeps_max_instances() {
+        let file = temp_cache("maxinst");
+        let mut v = base_ok();
+        v["profiles"]["lark"] = serde_json::json!({"status": "ok", "maxInstances": 2});
+        let statuses = parse_manifest(&v).unwrap();
+        write_cache_file(&file, 1764800000, &statuses).unwrap();
+        let loaded = load_cache_file(&file).unwrap();
+        assert_eq!(loaded.statuses["lark"].max_instances, Some(2));
+        assert_eq!(
+            loaded.statuses["wechat"].max_instances, None,
+            "未下发字段序列化省略、反序列化回 None"
+        );
+    }
+
+    #[test]
     fn semver_compare_is_strict() {
         use std::cmp::Ordering;
         assert_eq!(strict_semver_cmp("1.5.0", "1.4.9"), Some(Ordering::Greater));
@@ -528,6 +597,7 @@ mod tests {
                 ProfileRemoteStatus {
                     status: s,
                     message: None,
+                    max_instances: None,
                 },
             ))
             .collect(),

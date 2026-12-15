@@ -69,6 +69,10 @@ export const useAppStore = defineStore("app", {
     activeStatus(state): RemoteProfileStatus {
       return state.profileStatus[state.activeProfileId] ?? { status: "ok", message: null };
     },
+    /** 激活 profile 的实例数上限（manifest maxInstances 下发）；未下发 = null（不限） */
+    activeMaxInstances(state): number | null {
+      return state.profileStatus[state.activeProfileId]?.maxInstances ?? null;
+    },
     /** 当前 Profile 的能力开关；未取到（首次加载前/失败）视为全关，按钮按门控规则隐藏 */
     caps(state): ProfileCapabilities {
       return (
@@ -278,14 +282,18 @@ export const useAppStore = defineStore("app", {
         const mock = localStorage.getItem("vxmoMockManifest");
         if (!mock) return;
         try {
-          const raw = JSON.parse(mock) as { profiles?: Record<string, { status?: string; message?: RemoteProfileStatus["message"] }> };
+          const raw = JSON.parse(mock) as { profiles?: Record<string, { status?: string; message?: RemoteProfileStatus["message"]; maxInstances?: number }> };
           const out: Record<string, RemoteProfileStatus> = {};
           for (const [id, e] of Object.entries(raw.profiles ?? {})) {
             const status = MANIFEST_STATUSES.includes(e.status as string)
               ? (e.status as RemoteProfileStatus["status"])
               : undefined;
             if (!status) continue; // 未知 status 丢弃（与后端口径一致）
-            out[id] = { status, message: e.message ?? null };
+            out[id] = {
+              status,
+              message: e.message ?? null,
+              maxInstances: typeof e.maxInstances === "number" ? e.maxInstances : undefined,
+            };
           }
           this.profileStatus = out;
           this.manifestSource = "fresh";

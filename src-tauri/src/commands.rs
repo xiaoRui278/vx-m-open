@@ -176,13 +176,44 @@ pub async fn terminate_instance(
     run_blocking(move || provider::terminate(&profile_id, pid, started_at)).await
 }
 
+/// 副本数是否已达清单下发的实例上限。`max_instances` = 主程序 + 副本总数，
+/// 副本数 ≥ max - 1 即达限；None = 未下发（不限）。纯函数便于单测。
+fn copies_at_cap(existing_copies: usize, max_instances: Option<u32>) -> bool {
+    match max_instances {
+        None => false,
+        Some(max) => existing_copies >= (max as usize).saturating_sub(1),
+    }
+}
+
 #[tauri::command]
 pub async fn generate_copy(app: AppHandle, profile_id: String, name: String) -> Result<(), String> {
-    ensure_profile(&profile_id)?;
+    let profile = ensure_profile(&profile_id)?;
     remote::gate(&profile_id, GateAction::Create)?;
+    let name_zh = profile.name.zh.clone();
     // 分步进度：克隆/改 Bundle ID/重签名 各完成一步即 emit，
     // 前端监听 copy-progress 事件逐步点亮步骤与推进进度条
     run_blocking(move || {
+        // 实例数上限（manifest maxInstances 下发）：仅 ElectronPatch（飞书类副本模型）强制。
+        // 微信 Clone 策略 / 未下发字段 → None 不限，行为零变化；判定放阻塞段内做
+        // （launch_targets 是磁盘扫描），且 alias/slots 仅在需要检查时才读取
+        let is_patch = profile.macos.as_ref().map(|m| m.multi_instance.strategy)
+            == Some(profiles::strategy::MultiInstanceStrategy::ElectronPatch);
+        if is_patch {
+            if let Some(max) = remote::max_instances_for(&profile_id) {
+                let alias = config::main_alias(&app, &profile_id).ok().flatten();
+                let slots = config::slot_snapshot(&app, &profile_id)?;
+                let existing = provider::launch_targets(&profile_id, alias.as_deref(), &slots)?
+                    .iter()
+                    .filter(|t| !t.is_main)
+                    .count();
+                if copies_at_cap(existing, Some(max)) {
+                    return Err(format!(
+                        "{} 最多支持 {} 个实例同时在线（主程序 + 副本），暂不支持更多",
+                        name_zh, max
+                    ));
+                }
+            }
+        }
         provider::generate_with_progress(&profile_id, &name, &|step| {
             let _ = app.emit(
                 "copy-progress",
@@ -322,7 +353,23 @@ pub async fn open_url(url: String) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_external_url;
+    use super::{copies_at_cap, validate_external_url};
+
+    #[test]
+    fn copies_at_cap_matrix() {
+        // 未下发上限：永不拦截（微信 Clone 策略 / 无字段路径零行为变化）
+        assert!(!copies_at_cap(0, None));
+        assert!(!copies_at_cap(9, None));
+
+        // max=2（飞书首发口径）：0 个副本未达限，1 个副本即达限
+        assert!(!copies_at_cap(0, Some(2)));
+        assert!(copies_at_cap(1, Some(2)));
+        assert!(copies_at_cap(3, Some(2)));
+
+        // max=1：仅主程序，任何副本创建都拒绝；max=0（清单侧已滤）saturating 兜底
+        assert!(copies_at_cap(0, Some(1)));
+        assert!(copies_at_cap(0, Some(0)));
+    }
 
     #[test]
     fn accepts_whitelisted_https_urls() {

@@ -22,6 +22,25 @@ const createBlocked = computed(() => ["broken", "disabled"].includes(remoteStatu
 const opsBlocked = computed(() => remoteStatus.value.status === "disabled");
 // 组合门控：门控规则 = Task 2 审查定案（能力开关 && 远程状态门控，平台 template 差异保留在各 v-if 原有前提里）；computed 收口 = Task 8 审查
 const canShowCreate = computed(() => !createBlocked.value && store.caps.canCreate);
+// 实例数上限（manifest maxInstances 下发，Task 9）：仅 ElectronPatch 类 profile（判定口径与
+// copySteps 进度标签一致：activeProfileId === "lark"）；副本数 ≥ max-1 → 禁新建 + 提示。
+// 前端禁用只是 UX，后端 generate_copy 同口径强制（双保险）；未下发字段（微信）恒 false 零变化
+const createCapReached = computed(() => {
+  if (store.activeProfileId !== "lark") return false;
+  const max = store.activeMaxInstances;
+  if (max === null) return false;
+  return store.targets.filter((x: LaunchTarget) => !x.isMain).length >= Math.max(max - 1, 0);
+});
+const capHint = computed(() =>
+  createCapReached.value
+    ? t("instanceCapHint", {
+        name: store.activeProfileName,
+        max: store.activeMaxInstances ?? 0,
+        copies: Math.max((store.activeMaxInstances ?? 1) - 1, 0),
+        unit: (store.activeMaxInstances ?? 1) - 1 === 1 ? "copy" : "copies",
+      })
+    : "",
+);
 const canShowRebuild = computed(() => !opsBlocked.value && store.caps.canRebuild);
 const canShowDelete = computed(() => !opsBlocked.value && store.caps.canDelete);
 const remoteBannerKind = computed(() => (remoteStatus.value.status === "degraded" ? "warn" : "danger"));
@@ -410,7 +429,7 @@ const activeSupported = computed(() => store.activeSupported);
       <h1 class="page-title">{{ t("instancesTitle") }}</h1>
       <p class="page-sub">{{ t(isWindows ? "instancesSubWin" : "instancesSubMac", { name: store.activeProfileName }) }}</p>
     </div>
-    <button v-if="!isWindows && canShowCreate" class="btn primary lg" :disabled="store.busy || anyDialogOpen" @click="openCreate">
+    <button v-if="!isWindows && canShowCreate" class="btn primary lg" :disabled="store.busy || anyDialogOpen || createCapReached" @click="openCreate">
       <span aria-hidden="true" v-html="icons.plus"></span>
       {{ t("createCopy") }}
     </button>
@@ -473,6 +492,12 @@ const activeSupported = computed(() => store.activeSupported);
       <button v-if="canShowRebuild" class="btn" :disabled="store.busy || anyDialogOpen" @click="openRebuildAll">
         {{ t("rebuildAll") }}
       </button>
+    </div>
+
+    <!-- 实例数达限提示（manifest maxInstances；仅 macOS 副本模型可达限） -->
+    <div v-if="capHint" class="notice-strip" data-kind="warn">
+      <span aria-hidden="true" v-html="icons.warn"></span>
+      <span class="head-fill">{{ capHint }}</span>
     </div>
 
     <div v-if="store.busy && store.busyText && store.updateProgress === null" class="busy-line">
@@ -544,7 +569,7 @@ const activeSupported = computed(() => store.activeSupported);
         <img class="empty-logo" :src="logo" alt="">
         <div class="empty-title">{{ t("emptyTitle") }}</div>
         <p class="empty-sub">{{ t("emptySub", { name: store.activeProfileName }) }}</p>
-        <button v-if="canShowCreate" class="btn primary" :disabled="store.busy || anyDialogOpen" @click="openCreate">
+        <button v-if="canShowCreate" class="btn primary" :disabled="store.busy || anyDialogOpen || createCapReached" @click="openCreate">
           {{ t("createCopy") }}
         </button>
       </div>
