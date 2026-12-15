@@ -1,5 +1,6 @@
 mod commands;
 mod config;
+mod gh_star;
 mod platform;
 pub mod profiles;
 pub mod remote;
@@ -29,6 +30,8 @@ pub fn run() {
             commands::delete_instance_slot,
             commands::adopt_instance,
             commands::open_url,
+            gh_star::gh_star_status,
+            gh_star::gh_star_repo,
         ])
         .setup(|app| {
             // Windows 自绘 Fluent 标题栏：去掉系统边框，拖拽/窗口控制由前端实现

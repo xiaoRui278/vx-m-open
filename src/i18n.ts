@@ -189,6 +189,11 @@ const messages = {
     opFailed: "操作失败",
     winNoCopy: "Windows 端不支持副本操作",
 
+    // Star 提醒（v1.7）：每版本一次轻提示，gh 可用直 star、否则跳浏览器
+    starPrompt: "觉得 VXMOpen 好用？去 GitHub 点个 Star 支持我们",
+    starAction: "去点 Star",
+    starThanks: "感谢支持！",
+
     // 首次使用风险确认
     consentTitle: "使用须知与风险确认",
     consentRisk:
@@ -357,6 +362,11 @@ const messages = {
     rebuiltAll: "Rebuilt {n} copies",
     opFailed: "Operation failed",
     winNoCopy: "Copy operations are not supported on Windows",
+
+    // Star prompt (v1.7): shown once per version; direct star via local gh CLI, or fall back to browser
+    starPrompt: "Enjoying VXMOpen? Star us on GitHub",
+    starAction: "Star on GitHub",
+    starThanks: "Thanks for your support!",
 
     consentTitle: "Notice & Risk Acknowledgement",
     consentRisk:

@@ -30,6 +30,8 @@ export const icons = {
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2 14.4 13H1.6L8 2.2Z"/><path d="M8 6.6v2.6"/><circle cx="8" cy="11.3" r="0.4" fill="currentColor"/></svg>',
   x:
     '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" aria-hidden="true"><path d="M0 0l10 10M10 0L0 10"/></svg>',
+  star:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.7 9.6 5.8l4.4.3-3.4 2.7 1.1 4.3L8 10.7l-3.7 2.4 1.1-4.3L2 6.1l4.4-.3z"/></svg>',
   captionMin:
     '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><path d="M0 5h10"/></svg>',
   captionMax:

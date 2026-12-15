@@ -168,6 +168,20 @@ const platformFoot = computed(
       <span aria-hidden="true" v-html="store.messageType === 'error' ? icons.alert : icons.check"></span>
       {{ store.message }}
     </div>
+
+    <!-- Star 提醒（v1.7）：每版本一次轻提示；gh 可用点击直 star（点击即授权），否则跳浏览器。
+         位置高于普通 toast，避免与长任务完成提示重叠；超时自动消失（store 侧定时） -->
+    <div v-if="store.starPrompt" class="toast star-toast" role="status">
+      <span aria-hidden="true" v-html="icons.star"></span>
+      <span>{{ t("starPrompt") }}</span>
+      <button class="btn sm" @click="store.starNow()">{{ t("starAction") }}</button>
+      <button
+        class="dismiss"
+        :aria-label="t('cancel')"
+        @click="store.dismissStarPrompt()"
+        v-html="icons.x"
+      ></button>
+    </div>
   </div>
 
   <!-- 首次使用风险确认（不可关闭，同意前锁定全部功能） -->

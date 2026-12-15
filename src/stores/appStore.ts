@@ -18,6 +18,32 @@ const CHECK_TIMEOUT_MS = 5000;
 const MANIFEST_INTERVAL_MS = 10 * 60 * 1000;
 const MANIFEST_STATUSES = ["ok", "degraded", "broken", "disabled"];
 
+/* —— Star 提醒状态机（v1.7）：全部状态纯 localStorage，零遥测零上报 —— */
+const OPS_COUNT_KEY = "vxmo.opsCount";
+const OPS_VERSION_KEY = "vxmo.opsVersion";
+const STAR_SHOWN_KEY = "vxmo.starPromptShownVersion";
+/** 触发阈值：本版本累计成功操作数 */
+const OPS_THRESHOLD = 3;
+/** 提示横幅自动消失时长 */
+const STAR_PROMPT_TIMEOUT_MS = 20_000;
+let starPromptTimer: ReturnType<typeof setTimeout> | 0 = 0;
+
+/** localStorage 读兜底（隐私模式等场景静默降级：放弃提醒，不影响主流程） */
+function lsGet(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+/** 本版本累计成功操作数是否达阈值（opsVersion 不匹配 = 版本刚切换，计 0） */
+function opsCountReached(version: string, threshold: number): boolean {
+  if (lsGet(OPS_VERSION_KEY) !== version) return false;
+  const n = Number(lsGet(OPS_COUNT_KEY));
+  return Number.isFinite(n) && n >= threshold;
+}
+
 export const useAppStore = defineStore("app", {
   state: () => ({
     info: null as WeChatInfo | null,
@@ -46,6 +72,8 @@ export const useAppStore = defineStore("app", {
     manifestStale: false,
     profileStatus: {} as Record<string, RemoteProfileStatus>,
     stars: null as number | null,
+    /** Star 提醒横幅（v1.7）：null = 未展示；"gh" = 本机 gh 可用点击直 star；"web" = 跳浏览器 */
+    starPrompt: null as null | "gh" | "web",
   }),
   getters: {
     /** UI 层 profile 列表：滤掉 dev-only sample（release 构建无 sample 是编译期事实） */
@@ -148,12 +176,13 @@ export const useAppStore = defineStore("app", {
     clearMessage() {
       this.message = "";
     },
-    /** 长操作通用包装：busy 提示 + 完成后刷新 */
+    /** 长操作通用包装：busy 提示 + 完成后刷新。成功即计一次成功操作（Star 提醒触发用，失败不计） */
     async runLong(text: string, fn: () => Promise<void>) {
       this.busy = true;
       this.busyText = text;
       try {
         await fn();
+        this.recordOp();
         await this.refreshAll();
       } catch (e) {
         this.showMessage(String(e), "error");
@@ -161,6 +190,70 @@ export const useAppStore = defineStore("app", {
         this.busy = false;
         this.busyText = "";
       }
+    },
+    /** 成功操作计数（Star 提醒触发用）：仅写 localStorage，版本切换自动清零。
+     *  挂在 runLong 成功收尾、activate 成功与 create/rebuildAll 显式成功路径 */
+    recordOp() {
+      if (!this.appVersion) return;
+      try {
+        if (localStorage.getItem(OPS_VERSION_KEY) !== this.appVersion) {
+          localStorage.setItem(OPS_VERSION_KEY, this.appVersion);
+          localStorage.setItem(OPS_COUNT_KEY, "1");
+        } else {
+          const n = Number(localStorage.getItem(OPS_COUNT_KEY));
+          localStorage.setItem(OPS_COUNT_KEY, String(Number.isFinite(n) ? n + 1 : 1));
+        }
+      } catch {
+        /* localStorage 不可用：放弃提醒 */
+      }
+      void this.maybeShowStarPrompt();
+    },
+    /** Star 提醒评估：本版本累计 ≥ 3 次成功操作且本版本未提示过才触发。
+     *  弹出或静默跳过即标记本版本已提示——每版本一次，无论用户点没点。
+     *  gh 三态：starred 静默跳过（不打扰支持者）/ not_starred 直 star 模式 /
+     *  unknown（gh 缺失、未登录、超时）浏览器回退模式。 */
+    async maybeShowStarPrompt() {
+      if (this.starPrompt || !this.appVersion) return;
+      if (lsGet(STAR_SHOWN_KEY) === this.appVersion) return;
+      if (!opsCountReached(this.appVersion, OPS_THRESHOLD)) return;
+      try {
+        localStorage.setItem(STAR_SHOWN_KEY, this.appVersion);
+      } catch {
+        /* 写不进则本轮靠 starPrompt 状态防重复 */
+      }
+      let mode: "gh" | "web" = "web";
+      try {
+        const status = await api.ghStarStatus();
+        if (status === "starred") return; // 已 star：静默跳过
+        if (status === "not_starred") mode = "gh";
+      } catch {
+        /* gh 桥接异常：浏览器回退 */
+      }
+      this.starPrompt = mode;
+      if (starPromptTimer) clearTimeout(starPromptTimer);
+      starPromptTimer = setTimeout(() => (this.starPrompt = null), STAR_PROMPT_TIMEOUT_MS);
+    },
+    dismissStarPrompt() {
+      this.starPrompt = null;
+      if (starPromptTimer) clearTimeout(starPromptTimer);
+      starPromptTimer = 0;
+    },
+    /** 点「去点 Star」：gh 模式直接 star（用户点击 = 授权动作，绝不自动 star）；
+     *  成功致谢，gh 失败与 web 模式一律回退打开仓库页 */
+    async starNow() {
+      const mode = this.starPrompt;
+      this.dismissStarPrompt();
+      if (mode === "gh") {
+        try {
+          if (await api.ghStarRepo()) {
+            this.showMessage(t("starThanks"), "info");
+            return;
+          }
+        } catch {
+          /* gh 失败：回退浏览器 */
+        }
+      }
+      void api.openUrl(GITHUB_URL);
     },
     async launch(path: string, slotId?: string, name?: string) {
       await this.runLong(t("launching"), async () => {
@@ -170,6 +263,7 @@ export const useAppStore = defineStore("app", {
     async activate(path: string, pid: number | null, startedAt: number | null) {
       try {
         await api.activateInstance(this.activeProfileId, path, pid, startedAt);
+        this.recordOp();
       } catch (e) {
         this.showMessage(String(e), "error");
       }
@@ -218,14 +312,16 @@ export const useAppStore = defineStore("app", {
         await api.adoptInstance(this.activeProfileId, pid, startedAt);
       });
     },
-    /** 启动时读取应用版本并检查官网最新版本 */
+    /** 启动时读取应用版本并检查官网最新版本；版本就绪后评估 Star 提醒 */
     async initVersion() {
       try {
-        this.appVersion = await getVersion();
+        // 浏览器预览无 Tauri 版本接口：固定 mock 版本号（对齐 api.ts 预览夹具哲学）
+        this.appVersion = inTauri ? await getVersion() : "1.7.0";
       } catch {
         this.appVersion = "";
       }
       await this.checkUpdate();
+      void this.maybeShowStarPrompt();
     },
     /** 拉取仓库 star 数（GitHub API 匿名请求，60 次/小时/IP 限流）；失败静默，徽章隐藏回退图标 */
     async fetchStars() {

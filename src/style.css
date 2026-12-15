@@ -511,7 +511,9 @@ button:disabled { cursor: not-allowed; }
   transition: transform var(--dur-fast) var(--ease-out);
 }
 
-.update-strip .dismiss {
+/* 关闭钮：更新横幅与 Star 提醒 toast 共用（实底上的白系半透明 hover，同为实色家族语义） */
+.update-strip .dismiss,
+.toast .dismiss {
   border: none;
   background: transparent;
   color: inherit;
@@ -521,11 +523,13 @@ button:disabled { cursor: not-allowed; }
   border-radius: var(--radius-chip);
 }
 
-.update-strip .dismiss:hover { background: rgba(255, 255, 255, 0.25); }
+.update-strip .dismiss:hover,
+.toast .dismiss:hover { background: rgba(255, 255, 255, 0.25); }
 
 /* 兼容状态缓存过期弱提示（设置页） */
 .remote-stale { margin-left: 8px; color: var(--warn-text); }
-.update-strip .dismiss svg { width: 12px; height: 12px; }
+.update-strip .dismiss svg,
+.toast .dismiss svg { width: 12px; height: 12px; }
 
 /* ---- 按钮 ---- */
 .btn {
@@ -1220,6 +1224,11 @@ button:disabled { cursor: not-allowed; }
 .toast svg { width: 15px; height: 15px; flex: none; }
 :root[data-platform="windows"] .toast.success svg { color: var(--accent); }
 :root[data-platform="windows"] .toast.error svg { color: var(--err); }
+
+/* Star 提醒横幅（v1.7）：复用 Toast 形态与令牌，仅内联动作/关闭钮排布；
+   位置高于普通 toast，避免与长任务完成提示重叠 */
+.star-toast { bottom: 72px; }
+.star-toast .btn { flex: none; }
 
 /* busy 行内提示 */
 .busy-line {

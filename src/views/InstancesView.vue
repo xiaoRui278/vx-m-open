@@ -292,6 +292,7 @@ async function runCreateProgress(name: string) {
     await api.generateCopy(store.activeProfileId, name);
     // 后端 emit 到最后一步（微信 3 / ElectronPatch 4），这里推进到「完成」档
     progressStep.value = stepKeys.value.length;
+    store.recordOp(); // 创建副本不计入 runLong，成功后补计数（Star 提醒触发用）
     await store.refreshAll();
     store.showMessage(t("copyCreated", { name }), "info");
     await new Promise((r) => setTimeout(r, 450));
@@ -320,6 +321,7 @@ async function runRebuildAll() {
   try {
     // total 从第一个事件获取（命令内部过滤落后副本）
     await api.rebuildAll(store.activeProfileId);
+    store.recordOp(); // 全部重建不走 runLong，成功后补计数（Star 提醒触发用）
     await store.refreshAll();
   } catch (e) {
     store.showMessage(String(e), "error");

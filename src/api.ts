@@ -225,6 +225,12 @@ async function previewInvoke<T>(cmd: string, args?: Record<string, unknown>): Pr
         fetchedAt: null,
         stale: false,
       } as T;
+    case "gh_star_status": {
+      // 预览 mock：localStorage 设 vxmoMockGhStar = starred | not_starred | unknown（默认 unknown）
+      return (localStorage.getItem("vxmoMockGhStar") ?? "unknown") as T;
+    }
+    case "gh_star_repo":
+      return true as T;
     default:
       return undefined as T;
   }
@@ -280,3 +286,9 @@ export const adoptInstance = (profileId: string, pid: number, startedAt: number)
 export const rebuildAll = (profileId: string) => call<number>("rebuild_all", { profileId });
 
 export const openUrl = (url: string) => call<void>("open_url", { url });
+
+/** 本机 gh CLI：star 状态查询（"starred" | "not_starred" | "unknown"） */
+export const ghStarStatus = () => call<string>("gh_star_status");
+
+/** 本机 gh CLI：直 star（仅在用户点击提示按钮后调用——点击即授权） */
+export const ghStarRepo = () => call<boolean>("gh_star_repo");
