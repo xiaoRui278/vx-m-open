@@ -18,10 +18,11 @@ const CHECK_TIMEOUT_MS = 5000;
 const MANIFEST_INTERVAL_MS = 10 * 60 * 1000;
 const MANIFEST_STATUSES = ["ok", "degraded", "broken", "disabled"];
 
-/* —— Star 提醒状态机（v1.7）：全部状态纯 localStorage，零遥测零上报 —— */
-const OPS_COUNT_KEY = "vxmo.opsCount";
-const OPS_VERSION_KEY = "vxmo.opsVersion";
-const STAR_SHOWN_KEY = "vxmo.starPromptShownVersion";
+/* —— Star 提醒状态机（v1.7）：全部状态纯 localStorage，零遥测零上报 ——
+   键前缀 vxm. 与仓库存量真实状态键统一（vxmo. 前缀留给预览 mock 键） */
+const OPS_COUNT_KEY = "vxm.opsCount";
+const OPS_VERSION_KEY = "vxm.opsVersion";
+const STAR_SHOWN_KEY = "vxm.starPromptShownVersion";
 /** 触发阈值：本版本累计成功操作数 */
 const OPS_THRESHOLD = 3;
 /** 提示横幅自动消失时长 */
@@ -196,11 +197,11 @@ export const useAppStore = defineStore("app", {
     recordOp() {
       if (!this.appVersion) return;
       try {
-        if (localStorage.getItem(OPS_VERSION_KEY) !== this.appVersion) {
+        if (lsGet(OPS_VERSION_KEY) !== this.appVersion) {
           localStorage.setItem(OPS_VERSION_KEY, this.appVersion);
           localStorage.setItem(OPS_COUNT_KEY, "1");
         } else {
-          const n = Number(localStorage.getItem(OPS_COUNT_KEY));
+          const n = Number(lsGet(OPS_COUNT_KEY));
           localStorage.setItem(OPS_COUNT_KEY, String(Number.isFinite(n) ? n + 1 : 1));
         }
       } catch {
