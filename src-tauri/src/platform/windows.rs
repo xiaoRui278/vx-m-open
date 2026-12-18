@@ -724,7 +724,7 @@ fn close_wechat_mutex_inner(
         if interesting {
             let obj_name = query_object_string(dup, OBJECT_NAME_INFORMATION);
             if let Some(n) = &obj_name {
-                if !n.is_empty() && mutant_names.len() < 12 {
+                if !n.is_empty() && mutant_names.len() < 400 {
                     mutant_names.push(format!("{}:{}", type_str, n));
                 }
             }
@@ -986,13 +986,36 @@ pub fn launch(
             None => Err("启动失败：微信进程已退出".into()),
         };
     }
+    let dump_path = std::env::temp_dir().join("vxmo-launch-diagnostic.txt");
+    {
+        let mut text = String::new();
+        text.push_str(&format!("launched_pid={pid}\n"));
+        for p in &candidates {
+            text.push_str(&format!(
+                "candidate_pid={p} visible_window={}\n",
+                has_visible_window(*p)
+            ));
+        }
+        text.push_str(&format!("objects={}\n", last_names.len()));
+        for n in &last_names {
+            text.push_str(n);
+            text.push('\n');
+        }
+        let _ = std::fs::write(&dump_path, text);
+    }
+    let sample: Vec<&str> = last_names.iter().take(4).map(String::as_str).collect();
     let found = if last_names.is_empty() {
-        "未在进程中发现任何互斥体".to_string()
+        "未在进程中发现任何互斥体/同步对象".to_string()
     } else {
-        format!("进程互斥体：{}", last_names.join(" | "))
+        format!(
+            "共 {} 个对象（样本：{}；完整列表见 {}）",
+            last_names.len(),
+            sample.join(" | "),
+            dump_path.display()
+        )
     };
     match last_err {
-        Some(e) => Err(format!("启动失败：未确认微信启动就绪（{e}；{found}）")),
+        Some(e) => Err(format!("启动失败：未确认启动就绪（{e}；{found}）")),
         None => Err(format!(
             "启动超时：15 秒内未检测到可见窗口或单实例互斥体解除（{found}）"
         )),
