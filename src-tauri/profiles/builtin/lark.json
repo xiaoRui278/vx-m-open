@@ -39,7 +39,9 @@
       "fallbackDirs": [
         "C:\\Program Files\\Lark Office",
         "C:\\Program Files (x86)\\Lark Office",
-        "%LOCALAPPDATA%\\Lark Office\\Application"
+        "%LOCALAPPDATA%\\Lark Office\\Application",
+        "%LOCALAPPDATA%\\Feishu",
+        "%LOCALAPPDATA%\\Lark"
       ],
       "versionStrategy": "fileVersion"
     },

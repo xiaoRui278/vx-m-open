@@ -252,6 +252,38 @@ fn build_info(exe: PathBuf, version: String) -> WeChatInfo {
     }
 }
 
+/// 展开路径中的 `%VAR%` 环境变量；未定义变量保留原样（便于错误提示定位）
+fn expand_env_vars_with(raw: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else {
+            out.push('%');
+            rest = after;
+            continue;
+        };
+        let name = &after[..end];
+        if name.is_empty() {
+            out.push_str("%%");
+        } else if let Some(value) = lookup(name) {
+            out.push_str(&value);
+        } else {
+            out.push('%');
+            out.push_str(name);
+            out.push('%');
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn expand_env_vars(raw: &str) -> String {
+    expand_env_vars_with(raw, |name| std::env::var(name).ok())
+}
+
 pub fn detect(w: &WindowsDetect) -> PlatformResult<WeChatInfo> {
     for subkey in &w.registry_keys {
         if let Some(dir) = registry_install_dir(subkey, &w.install_path_value) {
@@ -261,7 +293,7 @@ pub fn detect(w: &WindowsDetect) -> PlatformResult<WeChatInfo> {
         }
     }
     for dir in &w.fallback_dirs {
-        if let Some((exe, version)) = find_exe(dir, &w.exe_names) {
+        if let Some((exe, version)) = find_exe(&expand_env_vars(dir), &w.exe_names) {
             return Ok(build_info(exe, version));
         }
     }
@@ -1231,6 +1263,20 @@ impl EnginePlatform for WindowsPlatform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expand_env_vars_replaces_known_and_keeps_unknown() {
+        let expanded = expand_env_vars_with(r"%LOCALAPPDATA%\Feishu\%UNKNOWN%\x", |name| {
+            (name == "LOCALAPPDATA").then(|| r"C:\Users\EDY\AppData\Local".to_string())
+        });
+        assert_eq!(expanded, r"C:\Users\EDY\AppData\Local\Feishu\%UNKNOWN%\x");
+    }
+
+    #[test]
+    fn expand_env_vars_handles_unmatched_and_empty_percent() {
+        assert_eq!(expand_env_vars_with(r"a%b", |_| None), r"a%b");
+        assert_eq!(expand_env_vars_with(r"a%%b", |_| None), r"a%%b");
+    }
 
     #[test]
     fn normalized_path_ignores_case_prefix_and_slashes() {
