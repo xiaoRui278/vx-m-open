@@ -21,7 +21,10 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, Thread32First, Thread32Next,
     PROCESSENTRY32W, TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, THREADENTRY32,
 };
-use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER,
+    HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ,
+};
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, GetCurrentProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
     ResumeThread, TerminateProcess, WaitForSingleObject, CREATE_SUSPENDED, PROCESS_DUP_HANDLE,
@@ -284,6 +287,117 @@ fn expand_env_vars(raw: &str) -> String {
     expand_env_vars_with(raw, |name| std::env::var(name).ok())
 }
 
+/// 从 `DisplayIcon` 解析 exe 路径：兼容 `"C:\x\App.exe",0` 与裸路径
+fn parse_display_icon(raw: &str) -> Option<PathBuf> {
+    let s = raw.trim();
+    let path = if let Some(rest) = s.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("")
+    } else {
+        s.split(',').next().unwrap_or("")
+    }
+    .trim();
+    if path.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path))
+    }
+}
+
+fn read_reg_string(root: HKEY, subkey: &str, value_name: &str) -> Option<String> {
+    let subkey_w = to_wide(subkey);
+    let value_w = to_wide(value_name);
+    let mut buf = [0u16; 1024];
+    let mut size = (buf.len() * 2) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            root,
+            subkey_w.as_ptr(),
+            value_w.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut c_void,
+            &mut size,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let s = String::from_utf16_lossy(&buf[..len]);
+    let s = s.trim();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s.to_string())
+    }
+}
+
+/// 扫描卸载注册表项（HKLM/HKCU + WOW6432Node）定位安装路径与 exe。
+/// 自定义安装目录通常会登记 `InstallLocation` 或 `DisplayIcon`，据此反查。
+fn uninstall_entry_exe(exe_names: &[String]) -> Option<(PathBuf, String)> {
+    const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+    const UNINSTALL_WOW: &str = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
+    let roots: [(HKEY, &str); 3] = [
+        (HKEY_CURRENT_USER, UNINSTALL),
+        (HKEY_LOCAL_MACHINE, UNINSTALL),
+        (HKEY_LOCAL_MACHINE, UNINSTALL_WOW),
+    ];
+    for (root, base) in roots {
+        let base_w = to_wide(base);
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let opened = unsafe { RegOpenKeyExW(root, base_w.as_ptr(), 0, KEY_READ, &mut hkey) };
+        if opened != 0 {
+            continue;
+        }
+        let mut idx = 0u32;
+        loop {
+            let mut name_buf = [0u16; 256];
+            let mut name_len = name_buf.len() as u32;
+            let rc = unsafe {
+                RegEnumKeyExW(
+                    hkey,
+                    idx,
+                    name_buf.as_mut_ptr(),
+                    &mut name_len,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if rc != 0 {
+                break;
+            }
+            idx += 1;
+            let sub = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+
+            if let Some(icon) = read_reg_string(hkey, &sub, "DisplayIcon") {
+                if let Some(path) = parse_display_icon(&icon) {
+                    let matches = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| exe_names.iter().any(|e| e.eq_ignore_ascii_case(n)));
+                    if matches && path.is_file() {
+                        unsafe { RegCloseKey(hkey) };
+                        return Some((path, String::new()));
+                    }
+                }
+            }
+            if let Some(loc) = read_reg_string(hkey, &sub, "InstallLocation") {
+                let loc = loc.trim_end_matches(['\\', '/']);
+                if !loc.is_empty() {
+                    if let Some(found) = find_exe(loc, exe_names) {
+                        unsafe { RegCloseKey(hkey) };
+                        return Some(found);
+                    }
+                }
+            }
+        }
+        unsafe { RegCloseKey(hkey) };
+    }
+    None
+}
+
 pub fn detect(w: &WindowsDetect) -> PlatformResult<WeChatInfo> {
     for subkey in &w.registry_keys {
         if let Some(dir) = registry_install_dir(subkey, &w.install_path_value) {
@@ -296,6 +410,9 @@ pub fn detect(w: &WindowsDetect) -> PlatformResult<WeChatInfo> {
         if let Some((exe, version)) = find_exe(&expand_env_vars(dir), &w.exe_names) {
             return Ok(build_info(exe, version));
         }
+    }
+    if let Some((exe, version)) = uninstall_entry_exe(&w.exe_names) {
+        return Ok(build_info(exe, version));
     }
     Ok(NOT_INSTALLED)
 }
@@ -1276,6 +1393,19 @@ mod tests {
     fn expand_env_vars_handles_unmatched_and_empty_percent() {
         assert_eq!(expand_env_vars_with(r"a%b", |_| None), r"a%b");
         assert_eq!(expand_env_vars_with(r"a%%b", |_| None), r"a%%b");
+    }
+
+    #[test]
+    fn parse_display_icon_handles_quotes_and_index_suffix() {
+        assert_eq!(
+            parse_display_icon(r#""C:\Apps\Feishu\Feishu.exe",0"#),
+            Some(PathBuf::from(r"C:\Apps\Feishu\Feishu.exe"))
+        );
+        assert_eq!(
+            parse_display_icon(r"C:\Apps\Feishu\Feishu.exe,0"),
+            Some(PathBuf::from(r"C:\Apps\Feishu\Feishu.exe"))
+        );
+        assert_eq!(parse_display_icon("  "), None);
     }
 
     #[test]
